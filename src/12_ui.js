@@ -22,16 +22,24 @@ const ICON = {
   frontmost: '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="5" width="10" height="8" rx="1"/><path d="M5 2h9v8M8 4l2 2 2-2"/></svg>',
 };
 
-const S = { project: null, plan: null, audio: null, renderer: new J.Renderer(), playing: false, t: 0, t0: 0, loop: true, need: true, exporting: null, tap: null, linkDrag: null, slow: false, lineEls: [], mediaLineEls: [], sourceTab: 'lyrics', curLine: -2, timelineZoom: 1 };
+const S = { project: null, plan: null, audio: null, renderer: new J.Renderer(), playing: false, t: 0, t0: 0, loop: 'all', loopHold: null, need: true, exporting: null, tap: null, linkDrag: null, slow: false, lineEls: [], mediaLineEls: [], selLines: new Set(), lastSelLine: -1, sourceTab: 'lyrics', curLine: -2, timelineZoom: 1 };
+const LOOP_CYCLE = ['all', 'line', 'cut', false];
+const LOOP_COPY = {
+  all:  { ja: 'ループ', en: 'Loop', titleJa: '全体を繰り返し', titleEn: 'Loop the whole piece' },
+  line: { ja: '行ループ', en: 'Line loop', titleJa: 'この行を繰り返し', titleEn: 'Loop this line' },
+  cut:  { ja: 'カットループ', en: 'Cut loop', titleJa: 'このカットを繰り返し', titleEn: 'Loop this cut' },
+  off:  { ja: 'ループ', en: 'Loop', titleJa: '繰り返しなし', titleEn: 'No loop' },
+};
+const playRate = () => (S.tap && S.tap.rate > 0) ? S.tap.rate : 1;
 
 /* WebAudio player (works inside sandboxed pages where blob media may be blocked) */
 const AP = {
-  ctx: null, src: null, gain: null, volume: 1.0, muted: false, lastVolume: 1.0, startAt: 0,
+  ctx: null, src: null, gain: null, volume: 1.0, muted: false, lastVolume: 1.0, startAt: 0, base: 0, rate: 1, fade: 1,
   ensureContext() {
     if (!this.ctx) {
       this.ctx = new (window.AudioContext || window.webkitAudioContext)();
       this.gain = this.ctx.createGain();
-      this.gain.gain.value = this.muted ? 0 : this.volume;
+      this.gain.gain.value = (this.muted ? 0 : this.volume) * this.fade;
       this.gain.connect(this.ctx.destination);
     }
   },
@@ -50,32 +58,45 @@ const AP = {
     }
     this.applyVolume();
   },
-  applyVolume() {
-    const eff = this.muted ? 0 : this.volume;
+  setFade(v) {
+    const nv = J.clamp(+v, 0, 1);
+    if (Math.abs(nv - this.fade) < 0.005) return;
+    this.fade = nv;
+    const eff = (this.muted ? 0 : this.volume) * this.fade;
     if (this.ctx && this.gain) {
       try { this.gain.gain.setValueAtTime(eff, this.ctx.currentTime); } catch (e) { this.gain.gain.value = eff; }
     }
+  },
+  applyVolume() {
+    const eff = (this.muted ? 0 : this.volume) * this.fade;
+    if (this.ctx && this.gain) {
+      try { this.gain.gain.setValueAtTime(eff, this.ctx.currentTime); } catch (e) { this.gain.gain.value = eff; }
+    }
+    const baseVol = this.muted ? 0 : this.volume;
     if (S.previewVideos) {
-      for (const v of S.previewVideos.values()) { try { v.volume = eff; } catch (e) {} }
+      for (const v of S.previewVideos.values()) { try { v.volume = baseVol; } catch (e) {} }
     }
     if (S.previewVideoWarmups) {
-      for (const v of S.previewVideoWarmups.values()) { try { v.volume = eff; } catch (e) {} }
+      for (const v of S.previewVideoWarmups.values()) { try { v.volume = baseVol; } catch (e) {} }
     }
     syncVolumeUI();
   },
-  play(buffer, offset, end = null) {
+  play(buffer, offset, end = null, rate = 1) {
     this.ensureContext();
     if (this.ctx.state === 'suspended') this.ctx.resume();
     this.stop();
     const off = end==null ? Math.max(0, Math.min(offset, buffer.duration - 0.01)) : Math.max(0,offset);
-    this.startAt = this.ctx.currentTime - off;
+    this.base = off;
+    this.startAt = this.ctx.currentTime;
+    this.rate = rate > 0 ? rate : 1;
     if(end!=null&&(off>=buffer.duration||end<=off))return;
     const s = this.ctx.createBufferSource(); s.buffer = buffer; s.connect(this.gain);
+    s.playbackRate.value = this.rate;
     if(end==null)s.start(0,off);else s.start(0,off,Math.min(end,buffer.duration)-off);
     this.src = s;
   },
   stop() { if (this.src) { try { this.src.stop(); } catch (e) {} try { this.src.disconnect(); } catch (e) {} this.src = null; } },
-  time() { return this.ctx ? this.ctx.currentTime - this.startAt : 0; },
+  time() { return this.ctx ? this.base + (this.ctx.currentTime - this.startAt) * this.rate : 0; },
 };
 function syncVolumeUI() {
   const slider = $('timelineVolume'), label = $('timelineVolumeValue'), btn = $('volumeMuteBtn');
@@ -115,11 +136,16 @@ function migrateLyricBlankCuts(project) {
 function mergeProject(p) {
   const d = J.defaultProject();
   const o = Object.assign(d, p || {});
+  o.typeset = p?.typeset === true;
   if (o.videoSize) { const [w, h] = J.outputSize(o); o.videoSize = { w, h }; }
   o.shortExport=J.shortExportSettings(o.shortExport);
   o.fx = Object.assign(J.defaultProject().fx, (p && p.fx) || {});
   o.timing = Object.assign(J.defaultProject().timing, (p && p.timing) || {});
   o.timing.cutTimes = o.timing.cutTimes || {};
+  o.fadeOut = {
+    video: J.clamp(parseFloat(p && p.fadeOut && p.fadeOut.video) || 0, 0, 15),
+    audio: J.clamp(parseFloat(p && p.fadeOut && p.fadeOut.audio) || 0, 0, 15),
+  };
   o.customEffects=J.validateCustomEffects(o.customEffects||[]);J.activateCustomEffects(o);
   const en = J.defaultProject().enabled;
   for (const g of Object.keys(en)) en[g] = Object.assign(en[g], ((p && p.enabled) || {})[g] || {});
@@ -409,18 +435,63 @@ function followTimelinePlayhead() {
   const x = line.left + line.width * J.clamp(S.t / Math.max(.001, S.plan.duration), 0, 1);
   if (x < box.left + box.width * .05 || x > box.right - box.width * .08) scroll.scrollLeft += x - (box.left + box.width * .15);
 }
+function cutAround(T) {
+  if (!S.plan) return null;
+  const cuts = S.plan.cuts.filter(c => !c.blank);
+  const hit = J.cutAt(S.plan, T);
+  if (hit && !hit.blank) return hit;
+  return cuts.find(c => c.start >= T) || cuts.at(-1) || null;
+}
+function loopRange(t) {
+  const T = t != null ? t : S.t;
+  const endAll = S.plan ? S.plan.duration : 1;
+  if (S.loop === 'cut') {
+    const cut = cutAround(T);
+    return cut ? { start: cut.start, end: cut.end } : { start: 0, end: endAll };
+  }
+  if (S.loop === 'line' && S.plan) {
+    const cuts = J.lyricCutsAt(S.plan, T).filter(c => c.line >= 0);
+    const li = cuts[0]?.line;
+    if (li != null) {
+      const lc = S.plan.cuts.filter(c => c.line === li && !c.blank);
+      if (lc.length) return { start: Math.min(...lc.map(c => c.start)), end: Math.max(...lc.map(c => c.end)) };
+    }
+    const ln = S.plan.lines.find(l => T >= l.start - 1e-3 && T < l.end - 1e-3) || S.plan.lines.find(l => l.start >= T) || S.plan.lines.at(-1);
+    if (ln) return { start: ln.start, end: ln.end };
+  }
+  return { start: 0, end: endAll };
+}
+function refreshLoopHold(t) {
+  S.loopHold = (S.loop === 'line' || S.loop === 'cut') ? loopRange(t != null ? t : S.t) : null;
+}
+function activeLoopRange() {
+  if ((S.loop === 'line' || S.loop === 'cut') && S.loopHold) return S.loopHold;
+  return loopRange(S.t);
+}
+function syncLoopBtn() {
+  const b = $('btnLoop'); if (!b) return;
+  const key = S.loop || 'off';
+  const copy = LOOP_COPY[key] || LOOP_COPY.off;
+  b.dataset.mode = key;
+  b.textContent = J.mediaLabel(copy.ja, copy.en);
+  b.title = J.mediaLabel(copy.titleJa, copy.titleEn);
+  b.setAttribute('aria-pressed', String(!!S.loop));
+}
 function tick(now) {
   requestAnimationFrame(tick);
   if (S.exporting) return;
   if (S.playing) {
     // rAF timestamps can precede the moment play()/seek() stamped t0 → clamp so t never goes negative
-    let t = Math.max(0, S.audio ? AP.time() : (now - S.t0) / 1000);
+    let t = Math.max(0, S.audio ? AP.time() : (now - S.t0) / 1000 * playRate());
     if (S.tap && S.tap.append && !S.audio && t >= S.plan.duration - 2) extendTapPreview(t);
-    const stopAt = S.tap && S.tap.append && S.audio ? Math.min(S.plan.duration, S.audio.duration) : S.plan.duration;
-    if (t >= stopAt - 1e-3) {
-      if (S.loop && !S.tap) { seek(0); t = 0; }
-      else { pause(); t = stopAt - 1e-3; if (S.tap) stopTap(); }
+    const baseEnd = S.tap && S.tap.append && S.audio ? Math.min(S.plan.duration, S.audio.duration) : S.plan.duration;
+    const range = S.tap ? { start: 0, end: baseEnd } : activeLoopRange();
+    if (t >= range.end - 1e-3) {
+      if (S.loop && !S.tap) { seek(range.start); t = range.start; }
+      else { pause(); t = Math.min(range.end - 1e-3, S.plan.duration - 1e-3); if (S.tap) stopTap(); }
     }
+    const fa = !S.tap && S.plan && S.plan.fadeOut ? S.plan.fadeOut.audio || 0 : 0;
+    AP.setFade(fa > 0 && t > S.plan.duration - fa ? (S.plan.duration - t) / fa : 1);
     S.t = t; S.need = true;
   }
   if (S.need) { S.need = false; draw(); }
@@ -507,6 +578,8 @@ function setProjectDuration(seconds) {
   if (S.areaEdit) cancelAreaEditor();
   pause();
   S.project.durationOverride = seconds == null ? null : Math.round(seconds * 100) / 100;
+  if (seconds != null) S.project.timing.tailFixed = false;
+  syncUI();
   replan();
   return true;
 }
@@ -524,21 +597,26 @@ async function play() {
     if(S.playPreparing!==controller||controller.signal.aborted)return;
     S.playPreparing=null;
   }
-  if (S.audio) AP.play(S.audio.buffer, S.t);
-  else S.t0 = performance.now() - S.t * 1000;
+  const r = playRate();
+  if (S.audio) AP.play(S.audio.buffer, S.t, null, r);
+  else S.t0 = performance.now() - S.t * 1000 / r;
+  refreshLoopHold(S.t);
   S.playing = true; $('btnPlay').textContent = '❚❚'; $('btnPlay').setAttribute('aria-label', '一時停止');
 }
 function pause() {
   S.playPreparing?.abort();S.playPreparing=null;
-  S.playing = false; AP.stop();
+  S.playing = false; AP.stop(); AP.setFade(1);
   syncMainMediaPreview();
   $('btnPlay').textContent = '▶'; $('btnPlay').setAttribute('aria-label', '再生'); S.need = true;
 }
 function seek(t) {
   if(S.playPreparing)pause();
   S.t = J.clamp(t, 0, Math.max(0, S.plan.duration - 1e-3));
-  if (S.audio) { if (S.playing) AP.play(S.audio.buffer, S.t); }
-  else S.t0 = performance.now() - S.t * 1000;
+  const r = playRate();
+  if (S.audio) { if (S.playing) AP.play(S.audio.buffer, S.t, null, r); }
+  else S.t0 = performance.now() - S.t * 1000 / r;
+  AP.setFade(1);
+  if (!S.playing || !S.loopHold || S.t < S.loopHold.start - 1e-3 || S.t >= S.loopHold.end - 1e-3) refreshLoopHold(S.t);
   syncMainMediaPreview();
   S.need = true;
 }
@@ -656,6 +734,11 @@ function drawTimeline() {
     x.fillStyle = '#5d5a63'; x.fillRect(lx, 0, 1, top);
     x.fillStyle = '#8e8a94'; x.fillText(String(ln.index + 1).padStart(2, '0'), lx + 3 * dpr, 12 * dpr);
   }
+  if (S.loop === 'line' || S.loop === 'cut') {
+    const r = activeLoopRange();
+    x.fillStyle = 'rgba(245,165,12,0.16)';
+    x.fillRect(X(r.start), 0, Math.max(2 * dpr, X(r.end) - X(r.start)), h);
+  }
   const px = X(S.t);
   x.fillStyle = '#f5a50c'; x.fillRect(Math.round(px) - dpr, 0, 2 * dpr, h);
   drawTimelineDragGuide(x, w, h, dpr, 'lyrics');
@@ -767,12 +850,36 @@ function relock(layer, index) {
   if (layer === 'lyrics') { if (plan.lines[index]) setOv(index, lyricLockPatch(index, plan)); }
   else if (plan[layer].cuts[index]) mediaOv(index, mediaLockPatch(layer, index, plan), layer);
 }
+function clearUnlockedRerolls() {
+  for (const [k, o] of Object.entries(S.project.overrides || {})) {
+    if (!o || o.lock) continue;
+    delete o.rerolled; delete o.seed;
+    if (!Object.keys(o).length) delete S.project.overrides[k];
+  }
+}
+function rerollTitle() {
+  if (!S.plan || !S.plan.titleLine) return;
+  const ov = S.project.overrides;
+  const cur = ov[-1] || {};
+  if (cur.lock) return;
+  recordUndoState();
+  setOv(-1, { seed: (cur.seed | 0) + 1, lock: false });
+  replan();
+  seek(0.001);
+}
+function toggleTitleLock() {
+  if (!S.plan || !S.plan.titleLine) return;
+  const tln = S.plan.titleLine, ov = S.project.overrides, cur = ov[-1] || {};
+  if (cur.lock) setOv(-1, { lock: false, lockedSeed: undefined });
+  else setOv(-1, { lock: true, lockedSeed: tln.seed });
+  replan();
+}
 function rerollLyricLine(index) {
   const line = S.plan.lines[index]; if (!line) return;
   const current = S.project.overrides[index] || {};
   J.clearPastedLyricEffects(S.project,index);
   // A locked line re-rolls its effects but keeps its place (re-layout is 再配置's job).
-  setOv(index, { seed: (current.seed | 0) + 1, ...LYRIC_UNLOCK, ...(current.lock ? { lock: true, lockedAreas: current.lockedAreas } : {}) });
+  setOv(index, { seed: (current.seed | 0) + 1, rerolled: true, ...LYRIC_UNLOCK, ...(current.lock ? { lock: true, lockedAreas: current.lockedAreas } : {}) });
   relock('lyrics', index);
   replan();
   const targetCut = S.plan.cuts.find(c => c.line === index);
@@ -2291,9 +2398,23 @@ function reconcileLyricLines(previous, next) {
   });
   return true;
 }
+function syncBatchBar() {
+  const bar = $('lineBatchBar'); if (!bar) return;
+  const n = S.plan ? S.plan.lines.length : 0;
+  bar.hidden = !n;
+  if (!n) return;
+  const sel = S.selLines.size;
+  $('batchCount').textContent = J.mediaLabel(`${sel}件選択`, `${sel} selected`);
+  $('batchSelAll').textContent = sel && sel === n ? J.mediaLabel('解除', 'Clear') : J.mediaLabel('全選択', 'Select all');
+  $('batchReroll').disabled = sel === 0;
+  $('batchLock').disabled = sel === 0;
+  $('batchUnlock').disabled = sel === 0;
+}
 function renderLines() {
   const ol = $('lineList'); ol.innerHTML = ''; S.lineEls = []; S.curLine = -2;
   const ov = S.project.overrides;
+  const lineCount = S.plan ? S.plan.lines.length : 0;
+  for (const idx of [...S.selLines]) if (idx < 0 || idx >= lineCount) S.selLines.delete(idx);
 
   // 先頭の曲タイトル行 (#00)
   if (S.plan && S.plan.titleLine) {
@@ -2315,20 +2436,8 @@ function renderLines() {
     tli.querySelector('select').value = to.layout || '';
     tli.querySelector('.txt').addEventListener('click', () => seek(0.001));
     tli.querySelector('select').addEventListener('change', e => { setOv(-1, { layout: e.target.value || undefined }); replan(); });
-    tli.querySelector('.dice').addEventListener('click', () => {
-      const cur = ov[-1] || {};
-      if (cur.lock) return;
-      recordUndoState();
-      setOv(-1, { seed: (cur.seed | 0) + 1, lock: false });
-      replan();
-      seek(0.001);
-    });
-    tli.querySelector('.lock').addEventListener('click', () => {
-      const cur = ov[-1] || {};
-      if (cur.lock) setOv(-1, { lock: false, lockedSeed: undefined });
-      else setOv(-1, { lock: true, lockedSeed: tln.seed });
-      replan();
-    });
+    tli.querySelector('.dice').addEventListener('click', rerollTitle);
+    tli.querySelector('.lock').addEventListener('click', toggleTitleLock);
     const tcutsEl = tli.querySelector('.cuts');
     S.plan.cuts.filter(c => c.line === -1).forEach(c => {
       const sp = document.createElement('span');
@@ -2351,12 +2460,14 @@ function renderLines() {
   rows.forEach(row => {
     const i = row.line, ln = S.plan.lines[i];
     const o = ov[i] || {};
-    const li = document.createElement('li'); li.className = 'ln lyric-ln';
+    const li = document.createElement('li'); li.className = 'ln lyric-ln' + (ln.interlude ? ' ln-interlude' : '');
     const manual = S.project.timing.lineTimes && S.project.timing.lineTimes[i] != null;
     const area = J.lyricArea(o.area) || S.plan.cuts.find(c => c.line === i && c.part === 0)?.area || { x: 0, y: 0, w: 1, h: 1 };
+    const dispText = ln.interlude ? `<b>[間奏]</b> ${escapeHtml(ln.text)}` : escapeHtml(ln.text);
     li.innerHTML = `<span class="no">${String(i + 1).padStart(2, '0')}</span>
+      <input type="checkbox" class="ln-sel pro-only" ${S.selLines.has(i) ? 'checked' : ''} title="一括操作の対象に選ぶ（Shift+クリックで範囲選択）" aria-label="${i + 1}行目を選択">
       <input class="time mono" type="number" step="0.01" min="0" value="${ln.start.toFixed(2)}" title="開始（秒）${manual ? '・手動' : '・自動'}" aria-label="${i + 1}行目の開始秒" style="${manual ? 'border-color:var(--cyan)' : ''}">
-      <span class="txt" title="${escapeHtml(ln.text)}">${escapeHtml(ln.text)}</span>
+      <span class="txt" title="${escapeHtml(ln.text)}">${dispText}</span>
       <button class="lyric-area-thumb" title="${i + 1}行目の歌詞表示エリアを編集" aria-label="${i + 1}行目の歌詞表示エリアを編集"><i style="left:${area.x * 100}%;top:${area.y * 100}%;width:${area.w * 100}%;height:${area.h * 100}%;transform:rotate(${area.angle || 0}deg)"></i></button>
       <div class="meta"><span class="cuts"></span>
       <span class="tools">
@@ -2365,6 +2476,21 @@ function renderLines() {
         <button class="icon ghost dice" title="この行を再抽選">${ICON.dice}</button>
         <button class="icon ghost lock" title="この行の構成をロック" aria-pressed="${o.lock ? 'true' : 'false'}">${ICON.lock}</button>
       </span></div>`;
+    li.querySelector('.ln-sel').addEventListener('click', e => {
+      const checked = e.target.checked;
+      if (e.shiftKey && S.lastSelLine >= 0 && S.lastSelLine < lineCount) {
+        const a = Math.min(S.lastSelLine, i), b = Math.max(S.lastSelLine, i);
+        for (let k = a; k <= b; k++) {
+          if (checked) S.selLines.add(k); else S.selLines.delete(k);
+          const cb = S.lineEls[k]?.querySelector('.ln-sel');
+          if (cb) cb.checked = checked;
+        }
+      } else {
+        if (checked) S.selLines.add(i); else S.selLines.delete(i);
+      }
+      S.lastSelLine = i;
+      syncBatchBar();
+    });
     li.querySelector('select').value = o.layout || '';
     li.querySelector('.time').addEventListener('change', e => {
       const v = parseFloat(e.target.value);
@@ -2413,6 +2539,7 @@ function renderLines() {
     ol.appendChild(li); S.lineEls.push(li);
   });
   $('linesInfo').textContent = `${S.plan.lines.length}行 / ${S.plan.cuts.length}カット`;
+  syncBatchBar();
   syncSourceTab();
 }
 function beginAreaSelection() {
@@ -3263,6 +3390,7 @@ function omakase() {
   if (S.exporting || S.tap) return;
   remember();
   J.clearPastedLyricEffects(S.project);
+  clearUnlockedRerolls();
   const r = J.omakase(S.project);
   Object.assign(S.project, r);
   fontKey = ''; syncUI(); replan(); commit();
@@ -3287,6 +3415,7 @@ function rerollPart(part) {
     msg = `雰囲気：${J.MOODS[r.mood].name}`;
   } else if (part === 'cut') {
     J.clearPastedLyricEffects(P);
+    clearUnlockedRerolls();
     shuffleMediaEffects();
     P.seed = (Math.random() * 1e9) | 0;
     msg = '構成：レイアウトと動きを再抽選';
@@ -3626,6 +3755,7 @@ function syncExportSettingsVisibility() {
   $('outQP').closest('label').hidden=$('outQPNote').hidden=!mp4||S.project.quality!=='qp';
   $('outKey').closest('label').hidden=transparent||short;
   $('exportSettings').querySelector('.key-note').hidden=transparent||short;
+  for (const id of ['fadeOutVideo', 'fadeOutAudio']) if ($(id)) $(id).closest('label').hidden = short;
   $('codecNote').hidden=!mp4;
 }
 function syncQuality() {
@@ -3657,6 +3787,9 @@ function syncOut() {
   for (const id of ['outAspect', 'outRes', 'eAspect', 'eRes']) $(id).disabled = !!size;
   $('outQuality').value = S.project.quality || 'high'; $('outAudio').checked = S.project.includeAudio !== false;
   syncQuality();
+  const fo = S.project.fadeOut || {};
+  if ($('fadeOutVideo')) $('fadeOutVideo').value = String(fo.video || 0);
+  if ($('fadeOutAudio')) $('fadeOutAudio').value = String(fo.audio || 0);
   const k = J.keyMode(S.project) || 'off';
   $('outKey').value = k; $('eKey').value = k;
   const kb = $('keyBadge');
@@ -3796,12 +3929,22 @@ async function runExport(kind) {
 }
 
 /* ---------------- tap sync ---------------- */
+function loadTapOpts() {
+  try { const o = JSON.parse(localStorage.getItem('jizura.tapOpts') || 'null'); if (o) return { rate: +o.rate || 1, count: o.count !== false }; } catch (e) {}
+  return { rate: 1, count: true };
+}
+function saveTapOpts() {
+  try { localStorage.setItem('jizura.tapOpts', JSON.stringify({ rate: +$('tapRate')?.value || 1, count: !!$('tapCountIn')?.checked })); } catch (e) {}
+}
 function startTap(fromIndex = 0) {
   const layer = activeMediaLayer();
   if (!(layer ? J.mediaInsertChoices(S.project,layer).length : S.plan.lines.length)) return;
   pause();
   fromIndex = Math.max(0, Math.min(fromIndex, (layer ? S.plan[layer].cuts.length : S.plan.lines.length) - 1));
-  S.tap = { i: fromIndex, layer, append: !!layer, fileIndex: 0, countingDown: true, fromIndex };
+  const opt = loadTapOpts();
+  if ($('tapRate')) $('tapRate').value = String(opt.rate);
+  if ($('tapCountIn')) $('tapCountIn').checked = opt.count;
+  S.tap = { i: fromIndex, layer, append: !!layer, fileIndex: 0, countingDown: opt.count, rate: opt.rate, fromIndex };
   if (!S.project.timing.lineTimes) S.project.timing.lineTimes = {};
   $('tapHint').textContent = S.tap.append ? J.mediaLabel('選択した項目から、タップするたびにカットを追加します。','Each tap inserts a cut from the selected items.') : (fromIndex > 0 ? `${fromIndex + 1}行目からタップ同期します。Spaceキーまたはボタンを押してください。` : J.mediaLabel('曲に合わせて、各行・素材が始まる瞬間に Space かボタンを押してください。','Click the button (or press Space) at the moment you want to insert.'));
   S.sourceOpen=false;S.settingsOpen=false;S.playheadMenu=null;closeTimelineCutMenu();syncSettingsDrawer();syncSourceDrawer();syncPlayheadMenu();
@@ -3809,8 +3952,14 @@ function startTap(fromIndex = 0) {
   if (S.tap.append && !S.audio) extendTapPreview(0);
   const startSeekT = fromIndex > 0 && S.plan.lines[fromIndex - 1] ? Math.max(0, S.plan.lines[fromIndex - 1].start) : 0;
   seek(startSeekT); updateTap();
-  const session=S.tap,deadline=performance.now()+3000;
-  const countdown=$('tapCountdown');countdown.hidden=false;
+  const session=S.tap, countdown=$('tapCountdown');
+  if (!opt.count) {
+    session.countingDown = false; countdown.hidden = true; syncTapButtons();
+    seek(startSeekT); play(); $('tapBtn').focus({ preventScroll: true }); sizeViewport();
+    return;
+  }
+  const deadline=performance.now()+3000;
+  countdown.hidden=false;
   $('tapStop').focus({preventScroll:true});
   const tick=()=>{
     if(S.tap!==session)return;
@@ -4025,11 +4174,45 @@ function syncUI() {
   $('bpm').placeholder = S.audio ? `自動 ${S.audio.bpm}` : 'なし';
   $('offset').value = S.project.timing.offset ?? 0.4;
   $('lineScale').value = S.project.timing.lineScale ?? 1;
+  if ($('lastLineDur')) $('lastLineDur').value = S.project.timing.lastDur > 0 ? String(S.project.timing.lastDur) : '';
+  if ($('endingTail')) $('endingTail').value = String(S.project.timing.tail ?? 0.9);
+  if ($('tailFixed')) $('tailFixed').checked = !!S.project.timing.tailFixed;
   $('snap').checked = !!S.project.timing.snap;
+  if ($('chkTypeset')) $('chkTypeset').checked = S.project.typeset === true;
+  if ($('chkHideDeco')) $('chkHideDeco').checked = !!(S.project.fx.hideNo || S.project.fx.hideTime);
   $('lyricLang').value = J.LANG_LABEL[S.project.lang] ? S.project.lang : 'auto'; langNote();
   if ($('showGhostPreRoll')) $('showGhostPreRoll').checked = !!S.project.ghostPreRoll;
   renderFontRoles(); renderColors(); renderFx(); renderTech(); renderMediaEffects(); syncOut(); drawStyleGrid();
-  syncVolumeUI();
+  syncLoopBtn(); syncVolumeUI();
+}
+
+function importSubtitleText(text) {
+  if (S.tap || S.exporting || S.projectBusy) return;
+  let next = String(text || '').replace(/^\ufeff/, '').replace(/\r\n?/g, '\n').trim();
+  if (!next) { toast('字幕ファイルが空です'); return; }
+  if (S.project.lyrics.trim() && !window.confirm('今の歌詞を LRC の内容に置き換えます（行ごとの時刻・指定も消えます。「元に戻す」で戻せます）。よろしいですか？')) return;
+  let msg = 'LRC を読み込みました';
+  if (J.isSubtitleText && J.isSubtitleText(next)) {
+    const sub = J.srtToLyrics(next);
+    if (!sub) { toast('字幕を読み込めませんでした'); return; }
+    next = sub.lyrics;
+    msg = sub.gaps ? `字幕を読み込みました（${sub.lines}行・間奏 ${sub.gaps}ヶ所）` : `字幕を読み込みました（${sub.lines}行）`;
+  }
+  pause();
+  if (S.areaEdit) cancelAreaEditor();
+  clearTimeout(replanTimer);
+  recordUndoState();
+  S.project.lyrics = next;
+  S.project.timing.lineTimes = {};
+  S.project.timing.cutTimes = {};
+  S.project.timing.lastDur = 0;
+  S.project.overrides = {};
+  S.project.lyricCutOptions = {};
+  S.project.timelineLinks = [];
+  S.selLines.clear(); S.lastSelLine = -1;
+  $('lyrics').value = next;
+  syncUI(); replan(); flushSave(); seek(0);
+  toast(msg);
 }
 
 /* ---------------- wiring ---------------- */
@@ -4415,18 +4598,80 @@ function bind() {
   $('projectName').addEventListener('input', e => { S.project.projectName = e.target.value; markUndoGroup('projectName'); replanSoon(300); });
   $('saveFilename').addEventListener('input', syncFilenamePreview);
   $('saveFilenameDate').addEventListener('change', syncFilenamePreview);
+  $('subtitleFile')?.addEventListener('change', async e => {
+    const f = e.target.files?.[0]; e.target.value = '';
+    if (f) importSubtitleText(await f.text());
+  });
   $('btnSyntax').addEventListener('click', e => { const s = $('syntax'); s.hidden = !s.hidden; e.target.setAttribute('aria-expanded', String(!s.hidden)); });
   $('bpm').addEventListener('change', e => { S.project.timing.bpm = Math.max(0, parseFloat(e.target.value) || 0); replan(); });
   $('offset').addEventListener('change', e => { S.project.timing.offset = Math.max(0, parseFloat(e.target.value) || 0); replan(); });
   $('lineScale').addEventListener('change', e => { S.project.timing.lineScale = J.clamp(parseFloat(e.target.value) || 1, 0.3, 4); replan(); });
+  $('lastLineDur')?.addEventListener('change', e => {
+    const v = parseFloat(e.target.value);
+    S.project.timing.lastDur = isFinite(v) && e.target.value !== '' && v > 0 ? +J.clamp(v, 0.35, 30).toFixed(2) : 0;
+    replan();
+  });
+  $('endingTail')?.addEventListener('change', e => {
+    const v = parseFloat(e.target.value);
+    S.project.timing.tail = isFinite(v) ? J.clamp(v, 0, 30) : 0.9;
+    replan();
+  });
   $('snap').addEventListener('change', e => { S.project.timing.snap = e.target.checked; replan(); });
-  $('btnResetTimes').addEventListener('click', () => { const layer = activeMediaLayer(), timing = layer ? S.project[layer].timing : S.project.timing; timing.lineTimes = {}; if (!layer) timing.cutTimes = {}; replan(); });
+  $('tailFixed')?.addEventListener('change', e => {
+    S.project.timing.tailFixed = e.target.checked;
+    if (e.target.checked) S.project.durationOverride = null;
+    replan();
+  });
+  $('btnResetTimes').addEventListener('click', () => {
+    const layer = activeMediaLayer(), timing = layer ? S.project[layer].timing : S.project.timing;
+    timing.lineTimes = {};
+    if (!layer) { timing.cutTimes = {}; timing.lastDur = 0; }
+    syncUI(); replan();
+  });
   $('audioFile').addEventListener('change', e => { const f = e.target.files?.[0];e.target.value='';if (f) openAudioImport(f); });
   $('btnRemoveAudio').addEventListener('click', removeAudio);
   $('btnTap').addEventListener('click', () => (S.tap ? stopTap() : startTap()));
   $('btnTapMedia').addEventListener('click', () => (S.tap ? stopTap() : startTap()));
   $('tapBtn').addEventListener('click', tapNow);
+  $('tapRate')?.addEventListener('change', () => {
+    saveTapOpts();
+    if (!S.tap) return;
+    S.tap.rate = +$('tapRate').value || 1;
+    if (S.playing) seek(S.t);
+    $('tapBtn').focus({ preventScroll: true });
+  });
+  $('tapCountIn')?.addEventListener('change', saveTapOpts);
   $('tapStop').addEventListener('click', () => { pause(); stopTap(); });
+  $('batchSelAll')?.addEventListener('click', () => {
+    const n = S.plan ? S.plan.lines.length : 0;
+    if (n && S.selLines.size === n) S.selLines.clear();
+    else for (let i = 0; i < n; i++) S.selLines.add(i);
+    renderLines();
+  });
+  $('batchReroll')?.addEventListener('click', () => {
+    if (!S.selLines.size || S.exporting || S.tap) return;
+    remember();
+    for (const idx of [...S.selLines].sort((a, b) => a - b)) {
+      if (!S.plan.lines[idx]) continue;
+      const cur = S.project.overrides[idx] || {};
+      J.clearPastedLyricEffects(S.project, idx);
+      setOv(idx, { seed: (cur.seed | 0) + 1, rerolled: true, ...LYRIC_UNLOCK, ...(cur.lock ? { lock: true, lockedAreas: cur.lockedAreas } : {}) });
+      relock('lyrics', idx);
+    }
+    replan(); commit();
+  });
+  $('batchLock')?.addEventListener('click', () => {
+    if (!S.selLines.size || S.exporting || S.tap) return;
+    remember();
+    for (const idx of S.selLines) if (S.plan.lines[idx]) setOv(idx, lyricLockPatch(idx));
+    replan(); commit();
+  });
+  $('batchUnlock')?.addEventListener('click', () => {
+    if (!S.selLines.size || S.exporting || S.tap) return;
+    remember();
+    for (const idx of S.selLines) if (S.plan.lines[idx]) setOv(idx, LYRIC_UNLOCK);
+    replan(); commit();
+  });
   $('effectFavorites').textContent=J.mediaLabel('☆お気に入り演出','☆ Favorite effects');
   $('effectFavorites').onclick=()=>openEffectFavorites();
   const screenshot=$('previewScreenshot');
@@ -4469,8 +4714,12 @@ function bind() {
   $('btnPlay').addEventListener('click', () => (S.playing ? pause() : play()));
   $('btnUndo').addEventListener('click', () => undoMove(-1));
   $('btnRedo').addEventListener('click', () => undoMove(1));
-  $('btnLoop').addEventListener('click', e => { S.loop = !S.loop; e.target.setAttribute('aria-pressed', String(S.loop)); });
-  $('btnShuffle').addEventListener('click', () => { remember(); J.clearPastedLyricEffects(S.project); shuffleMediaEffects(); S.project.seed = (Math.random() * 1e9) | 0; $('seed').value = S.project.seed; replan(); commit(); });
+  $('btnLoop').addEventListener('click', () => {
+    const i = LOOP_CYCLE.indexOf(S.loop);
+    S.loop = LOOP_CYCLE[(i < 0 ? 0 : i + 1) % LOOP_CYCLE.length];
+    refreshLoopHold(S.t); syncLoopBtn(); S.need = true;
+  });
+  $('btnShuffle').addEventListener('click', () => { remember(); J.clearPastedLyricEffects(S.project); clearUnlockedRerolls(); shuffleMediaEffects(); S.project.seed = (Math.random() * 1e9) | 0; $('seed').value = S.project.seed; replan(); commit(); });
   const sc = $('scrub');
   sc.addEventListener('input', () => { S.scrubbing = true; seek(sc.value / 10000 * S.plan.duration); });
   sc.addEventListener('change', () => { S.scrubbing = false; });
@@ -4600,13 +4849,25 @@ function bind() {
     if (b.dataset.tab === 'out') codecNote();
     loadThumbFonts();
   }));
+  $('chkTypeset')?.addEventListener('change', e => {
+    remember();
+    S.project.typeset = e.target.checked;
+    replan(); commit();
+    toast(e.target.checked ? '文字整列：オン（字間・助詞・英字・0.2秒先・効果控えめ）' : '文字整列：オフ');
+  });
+  $('chkHideDeco')?.addEventListener('change', e => {
+    remember();
+    S.project.fx.hideNo = e.target.checked;
+    S.project.fx.hideTime = e.target.checked;
+    replan(); commit();
+  });
   $('fxFlash').addEventListener('change', e => { S.project.fx.flash = e.target.checked; replan(); });
   $('techFilter').addEventListener('input', () => renderTech());
   for(const layer of ['foreground','media'])$(layer+'EffectFilter').addEventListener('input',()=>renderMediaEffects(layer));
   $('fxKoma').addEventListener('change', e => { const k = +e.target.value; S.project.fx.koma = k; S.project.fx.onTwos = k > 0; S.project.mood = null; replan(); });
   $('fxHud').addEventListener('change', e => { S.project.fx.hud = e.target.value; replan(); });
-  $('seed').addEventListener('change', e => { J.clearPastedLyricEffects(S.project); S.project.seed = parseInt(e.target.value, 10) || 0; replan(); });
-  $('btnSeed').addEventListener('click', () => { J.clearPastedLyricEffects(S.project); S.project.seed = (Math.random() * 1e9) | 0; $('seed').value = S.project.seed; replan(); });
+  $('seed').addEventListener('change', e => { J.clearPastedLyricEffects(S.project); clearUnlockedRerolls(); S.project.seed = parseInt(e.target.value, 10) || 0; replan(); });
+  $('btnSeed').addEventListener('click', () => { J.clearPastedLyricEffects(S.project); clearUnlockedRerolls(); S.project.seed = (Math.random() * 1e9) | 0; $('seed').value = S.project.seed; replan(); });
   const colorToggle = (flag, keys) => e => {
     remember();
     const c = S.project.colors; c[flag] = e.target.checked;
@@ -4710,6 +4971,14 @@ function bind() {
     const k = J.keyMode(S.project);
     toast(k ? `背景：${k === 'green' ? 'グリーンバック' : 'ブラックバック'}（白い文字と演出だけ）` : '背景：通常（スタイルの配色）');
   }));
+  $('fadeOutVideo')?.addEventListener('change', e => {
+    S.project.fadeOut = Object.assign({}, S.project.fadeOut, { video: J.clamp(parseFloat(e.target.value) || 0, 0, 15) });
+    replan();
+  });
+  $('fadeOutAudio')?.addEventListener('change', e => {
+    S.project.fadeOut = Object.assign({}, S.project.fadeOut, { audio: J.clamp(parseFloat(e.target.value) || 0, 0, 15) });
+    replan();
+  });
   $('outQP').addEventListener('input',e=>{
     S.project.exportQP=e.target.value===''?NaN:Number(e.target.value);codecNote();autosave();
   });
@@ -4791,6 +5060,23 @@ function bind() {
     try { await J.saveFile(filename, JSON.stringify(J.planForAE(S.plan, S.project), null, 1)); }
     catch (err) { toast(J.mediaLabel('保存できませんでした：','Could not save: ') + err.message); }
   });
+  $('btnExportLRC')?.addEventListener('click', async () => {
+    $('outputMenu').open = false;
+    const txt = J.lrcText(S.project, S.plan.lines);
+    try { await J.saveFile(baseName() + '.lrc', new Blob([txt], { type: 'text/plain;charset=utf-8' })); toast('LRC を書き出しました'); }
+    catch (err) { toast(J.mediaLabel('保存できませんでした：', 'Could not save: ') + err.message); }
+  });
+  window.addEventListener('dragover', e => {
+    if (e.target?.closest?.('#mediaPane,#spriteExtractDlg,#effectFavoritesDialog')) return;
+    if (Array.from(e.dataTransfer?.types || []).includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; }
+  });
+  window.addEventListener('drop', async e => {
+    if (e.target?.closest?.('#mediaPane,#spriteExtractDlg,#effectFavoritesDialog')) return;
+    const sub = Array.from(e.dataTransfer?.files || []).find(f => /\.(lrc|srt|vtt)$/i.test(f?.name || ''));
+    if (!sub) return;
+    e.preventDefault();
+    importSubtitleText(await sub.text());
+  });
   $('fileProject').addEventListener('change', async e => {
     const f = e.target.files && e.target.files[0]; if (!f) return;
     if (S.exporting || S.projectBusy) { e.target.value = ''; return; }
@@ -4824,6 +5110,15 @@ function bind() {
     else if (e.code === 'ArrowRight') seek(S.t + (e.shiftKey ? 1 : 1 / S.plan.fps));
     else if (e.code === 'ArrowLeft') seek(S.t - (e.shiftKey ? 1 : 1 / S.plan.fps));
     else if (e.code === 'KeyR' && !e.metaKey && !e.ctrlKey && !e.altKey && !S.exporting) { e.preventDefault(); omakase(); }
+    else if (e.code === 'KeyD' && !e.metaKey && !e.ctrlKey && !e.altKey && !S.exporting) {
+      const c = J.cutAt(S.plan, S.t) || J.lyricCutsAt(S.plan, S.t).find(k => k.line >= 0);
+      if (c && c.line >= 0) { e.preventDefault(); rerollLyricLine(c.line); }
+      else if (c && c.line === -1) { e.preventDefault(); rerollTitle(); }
+    } else if (e.code === 'KeyL' && !e.metaKey && !e.ctrlKey && !e.altKey && !S.exporting) {
+      const c = J.cutAt(S.plan, S.t) || J.lyricCutsAt(S.plan, S.t).find(k => k.line >= 0);
+      if (c && c.line >= 0) { e.preventDefault(); toggleLyricLineLock(c.line); }
+      else if (c && c.line === -1) { e.preventDefault(); toggleTitleLock(); }
+    }
   });
   window.addEventListener('resize', () => { sizeViewport(); drawTimeline(); drawTimelineLinks(); });
   if (window.ResizeObserver) new ResizeObserver(() => { sizeViewport(); drawTimeline(); drawTimelineLinks(); }).observe($('viewport'));
@@ -4927,8 +5222,8 @@ function replaceProject(project, audio, audioFile, assets) {
   for (const [id,asset] of assets) { J.mediaAssets.set(id,asset); asset.element.addEventListener('seeked',()=>{S.need=true}); }
   for (const font of S.project.userFonts || []) delete J.FONTS[font.key];
   S.project = mergeProject(project); S.audio = audio; S.audioFile = audioFile;
-  S.t = 0; S.sourceTab = 'lyrics'; S.timelineZoom = 1; S.loop = true;
-  $('btnLoop').setAttribute('aria-pressed','true'); $('mediaFiles').value = '';
+  S.t = 0; S.sourceTab = 'lyrics'; S.timelineZoom = 1; S.loop = 'all'; S.loopHold = null; S.selLines.clear(); S.lastSelLine = -1;
+  syncLoopBtn(); $('mediaFiles').value = '';
   J.mediaTransitionFrame = null; J.foregroundTransitionFrame = null;
   H.list = []; H.i = -1; fontKey = ''; initUndo();
   refreshAudioName(); syncUI(); replan(); setTimelineZoom(1); commit(); flushSave(); ensureFonts();

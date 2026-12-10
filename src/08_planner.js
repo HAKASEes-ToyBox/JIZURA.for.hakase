@@ -21,13 +21,15 @@ J.defaultProject = () => ({
   extra: false,                   // random picks may use the parts added after the first version (追加分)
   wa: true,                       // …and the 和風 motifs (提灯・障子・家紋…) — applied after 'extra'
   lang: 'auto',                   // 歌詞の言語: 'auto' | 'ja' | 'zh-Hant' | 'zh-Hans' | 'ko' — picks the faces each font key is drawn with
+  typeset: false,                 // 文字整列フラグ
   keyBg: 'off',                   // 合成用の背景: 'off' | 'green' (グリーンバック) | 'black' (ブラックバック)
   seed: 20260922,
   aspect: '16:9', res: 1080, fps: 24,
   shortExport: {start:0,end:null,mode:'zoom',blur:35,res:1080},
-  fx: { motion: 0.7, glitch: 0.55, chroma: 0.7, decor: 0.5, density: 0.55, texture: 0.6, flash: true, onTwos: true, koma: 12, hud: 'auto', bgSwitch: 0.35 },
+  fx: { motion: 0.7, glitch: 0.55, chroma: 0.7, decor: 0.5, density: 0.55, texture: 0.6, flash: true, onTwos: true, koma: 12, hud: 'auto', bgSwitch: 0.35, hideNo: false, hideTime: false },
   enabled: Object.fromEntries(J.GROUP_KEYS.map(g => [g, Object.fromEntries(J.order(g).map(k => [k, true]))])),
-  timing: { bpm: 0, offset: 0.4, snap: true, tail: 0.9, lineTimes: {}, cutTimes: {}, lineScale: 1 },
+  timing: { bpm: 0, offset: 0.4, snap: true, tail: 0.9, lastDur: 0, tailFixed: false, lineTimes: {}, cutTimes: {}, lineScale: 1 },
+  fadeOut: { video: 0, audio: 0 },
   overrides: {},
   lyricCutOptions: {},
   effectFavorites: [], favoriteSequence: 0, customEffects: [],
@@ -82,6 +84,17 @@ J.parseLyrics = (raw) => {
     s = readSize(openGroup(readSize(s)));
     const closeGroup = s.endsWith(avoidOverlap ? '-}' : '}');
     if (closeGroup) s = s.slice(0, avoidOverlap ? -2 : -1).trim();
+    // 間奏タグ ([間奏], [interlude], [inst] 等) の解析
+    const im = s.match(/^\[\s*(間奏|间奏|interlude|instrumental|inst|간주)(?:\s*[:：]?\s*(\d+(?:\.\d+)?)\s*(?:s|sec|秒|초)?)?\s*\]$/i);
+    if (im) {
+      const lineGroup = group, lineAvoidOverlap = avoidOverlap;
+      if (closeGroup) { group = null; avoidOverlap = false; }
+      const base = { text: '', interlude: true, secs: im[2] ? parseFloat(im[2]) : null, sourceLine, lyricSize, effectsOnly: false, note: null, impact: false, emph: [], soft: [], strengthSpans: [], manual: null, group: lineGroup, avoidOverlap: lineAvoidOverlap, gapBefore: pendingGap };
+      pendingGap = false;
+      if (times.length) times.forEach(t => lines.push(Object.assign({}, base, { lrc: t })));
+      else lines.push(Object.assign({}, base, { lrc: null }));
+      continue;
+    }
     let note = null;
     const bar = s.indexOf('|');
     if (bar >= 0) { note = restoreLyricEscapes(s.slice(bar + 1).trim()) || null; s = s.slice(0, bar).trim(); }
@@ -116,8 +129,26 @@ J.parseLyrics = (raw) => {
     if (times.length) times.forEach(t => lines.push(Object.assign({}, base, { lrc: t })));
     else lines.push(Object.assign({}, base, { lrc: null }));
   }
-  if (lines.length && lines.every(l => l.lrc != null)) lines.sort((a, b) => a.lrc - b.lrc);
+  // LRCタグがある行と未タグ行が混在する場合、記述順序を保ったまま時刻順に並べる
+  if (lines.some(l => l.lrc != null)) {
+    let key = -1, k = 0;
+    lines.forEach(l => {
+      if (l.lrc != null) { key = l.lrc; k = 0; l._key = l.lrc; }
+      else l._key = key + 1e-6 * ++k;
+    });
+    lines.sort((a, b) => a._key - b._key);
+    lines.forEach(l => { delete l._key; });
+  }
   return { lines, meta };
+};
+
+// 旧バージョン(v0.10以前)のLRCソート順マッピングを算出
+J.parseOrderV1 = (raw) => {
+  const p = J.parseLyrics(raw), lines = p.lines.slice();
+  if (!lines.some(l => l.lrc != null) || lines.every(l => l.lrc != null)) return null;
+  const byRow = lines.map((l, i) => ({ l, i }));
+  const old = byRow.slice().sort((a, b) => ((a.l.lrc ?? 1e9) - (b.l.lrc ?? 1e9)) || (a.l.sourceLine - b.l.sourceLine));
+  return old.map(x => x.i);
 };
 
 /* ---------------- chunking (bunsetsu-ish) ---------------- */
@@ -149,37 +180,87 @@ J.segments = (text) => {
   if (cur) out.push(cur);
   return out;
 };
+const WORDCH = /[A-Za-z\u00c0-\u024f0-9\uac00-\ud7af\u1100-\u11ff\u3130-\u318f]/;
+J.isWordLike = t => /^[A-Za-z\u00c0-\u024f0-9\uac00-\ud7af'’.,!?‐–—-]+$/.test(t) && WORDCH.test(t);
+J.joinWords = arr => {
+  const latin = /[A-Za-z]/.test(arr.join('')), HG = /[\uac00-\ud7af]/;
+  return arr.reduce((acc, w, i) => {
+    if (!i) return w;
+    if (/[-‐–—]$/.test(acc)) return acc + w;
+    return acc + (latin || (HG.test([...acc].pop()) && HG.test([...w][0])) ? ' ' : '') + w;
+  }, '');
+};
+
 J.chunkText = (text) => {
-  const segs = J.segments(text);
-  const chunks = []; let cur = null;
-  const close = () => { if (cur && cur.s.trim()) chunks.push(cur.s.trim()); cur = null; };
+  const segs = J.segments(text), cs = [...text];
+  const chunks = []; let cur = null, gap = false, pos = 0;
+  const close = () => { if (cur && cur.s.trim()) { chunks.push({ s: cur.s.trim(), sp: cur.sp }); gap = false; } cur = null; };
+  const start = (s, k) => { cur = { s, k, hasH: k === 'H', sp: gap, open: false }; };
   for (const sg of segs) {
+    const at = pos; pos += [...sg].length;
     const t = segType(sg);
-    if (t === 'S') { close(); continue; }
-    if (t === 'P') { if (cur) cur.s += sg; else if (chunks.length) chunks[chunks.length - 1] += sg; else cur = { s: sg, k: 'P', hasH: false }; continue; }
-    if (!cur) { cur = { s: sg, k: t, hasH: t === 'H' }; continue; }
+    if (t === 'S') { close(); gap = true; continue; }
+    if (t === 'P') {
+      [...sg].forEach((c, j) => {
+        if (J.opensAt && J.opensAt(cs, at + j)) {
+          if (!(cur && cur.open)) { close(); start(c, 'P'); cur.open = true; } else cur.s += c;
+        } else if (cur) cur.s += c;
+        else if (chunks.length) chunks[chunks.length - 1].s += c;
+        else start(c, 'P');
+      });
+      continue;
+    }
+    if (!cur) { start(sg, t); continue; }
+    if (cur.open) { cur.s += sg; cur.k = t; cur.hasH = t === 'H'; cur.open = false; continue; }
     if (t === 'H') {
       const len = [...sg].length;
       if (len <= 3 || (cur.k !== 'H' && !cur.hasH) || (cur.k === 'H' && [...cur.s].length + len <= 4)) { cur.s += sg; cur.hasH = true; continue; }
-      close(); cur = { s: sg, k: 'H', hasH: true }; continue;
+      close(); start(sg, 'H'); continue;
     }
     if (t === 'K' && cur.k === 'K' && !cur.hasH && [...(cur.s + sg)].length <= 6) { cur.s += sg; continue; }
     if (t === 'T' && cur.k === 'T') { cur.s += sg; continue; }
     if (t === 'L' && cur.k === 'L') { cur.s += sg; continue; }
-    close(); cur = { s: sg, k: t, hasH: t === 'H' };
+    close(); start(sg, t);
   }
   close();
-  // split very long chunks, merge lonely single kana
+  // 長すぎる塊の分割および孤立した1文字・短い語の結合
   const out = [];
   for (const c of chunks) {
-    const n = [...c].length;
-    if (n > 10) { J.splitLines(c, Math.ceil(n / Math.ceil(n / 8))).split('\n').forEach(x => out.push(x)); }
-    else out.push(c);
+    const n = [...c.s].length;
+    if (n > 10 && J.isWordLike(c.s)) {
+      const parts = c.s.split(/(?<=[-‐–—])(?=\S)/);
+      parts.forEach((x, k) => out.push({ s: x, sp: k ? false : c.sp }));
+    } else if (n > 10) {
+      J.splitLines(c.s, Math.ceil(n / Math.ceil(n / 8))).split('\n').forEach((x, k) => out.push({ s: x, sp: k ? false : c.sp }));
+    } else out.push(c);
   }
   for (let i = out.length - 1; i > 0; i--) {
-    if ([...out[i]].length === 1 && !J.isKanji(out[i])) { out[i - 1] += out[i]; out.splice(i, 1); }
+    const a = out[i - 1].s, b = out[i].s;
+    if ([...b].length !== 1 || J.isKanji(b)) continue;
+    if (out[i].sp && WORDCH.test(b) && /[.,!?;:…”’"')\]」』）]$/.test(a) && i + 1 < out.length) {
+      out[i + 1] = { s: b + ' ' + out[i + 1].s, sp: true }; out.splice(i, 1); continue;
+    }
+    const space = WORDCH.test(b) && !/[-‐–—]$/.test(a) && (out[i].sp || WORDCH.test([...a].pop()));
+    out[i - 1] = { s: a + (space ? ' ' : '') + b, sp: out[i - 1].sp }; out.splice(i, 1);
   }
-  return out.length ? out : [text];
+  return out.length ? out.map(c => c.s) : [text];
+};
+
+// 英語詞向けフレーズ結合
+J.phraseChunks = (words) => {
+  const out = []; let cur = [], letters = 0;
+  const flush = () => { if (cur.length) out.push(J.joinWords(cur)); cur = []; letters = 0; };
+  for (const w of words) {
+    const n = (w.match(/[A-Za-z\u00c0-\u024f0-9]/g) || []).length;
+    cur.push(w); letters += n;
+    if (letters >= 9 || cur.length >= 3 || /[,.;:!?]["'”’)\]」』）]*$/.test(w)) flush();
+  }
+  flush();
+  const weight = s => s.replace(/[^A-Za-z]/g, '').length + 2 * s.replace(/[^가-힯㐀-鿿]/g, '').length;
+  if (out.length >= 2 && weight(out[out.length - 1]) <= 4) {
+    const last = out.pop(); out[out.length - 1] = J.joinWords([out[out.length - 1], last]);
+  }
+  return out.length ? out : words;
 };
 
 /* ---------------- timing ---------------- */
@@ -187,42 +268,58 @@ J.computeTiming = (project, parsed, audio) => {
   const T = project.timing || {};
   const lines = parsed.lines;
   const beat = T.bpm > 0 ? 60 / T.bpm : 0;
-  const starts = [];
-  const allLrc = lines.length && lines.every(l => l.lrc != null);
-  let t = T.offset ?? 0.4;
-  lines.forEach((l, i) => {
+  // 手動指定時刻・LRC時刻の解決（混在時は未指定行を前後の間に収める）
+  const fixed = lines.map((l, i) => {
     const man = T.lineTimes && T.lineTimes[i] != null ? +T.lineTimes[i] : null;
-    let s;
-    if (man != null && isFinite(man)) s = man;
-    else if (allLrc) s = l.lrc;
-    else {
-      if (i > 0) {
-        const n = [...lines[i - 1].text].length;
-        let d = J.clamp(0.8 + n * 0.17, 1.3, 5.2) * (T.lineScale || 1);
-        if (beat) d = Math.max(2, Math.round(d / beat)) * beat;
-        s = starts[i - 1] + d + (l.gapBefore ? (beat ? beat * 2 : 0.8) : 0);
-      } else s = t;
-    }
-    starts.push(s);
+    if (man != null && isFinite(man)) return Math.max(0, man);
+    return l.lrc != null && isFinite(l.lrc) ? l.lrc : null;
   });
-  // Legacy playhead insertions kept an absolute end inside the previous line. It only applies while
-  // it still leaves the line visible; after retiming it falls back to ordinary line timing.
-  const insertionEnds = starts.map((s, i) => {
-    const end = +project.overrides?.[i]?.insertionEnd;
+  let lastFix = -Infinity;
+  for (let i = 0; i < fixed.length; i++) if (fixed[i] != null) { if (fixed[i] < lastFix + 0.05) fixed[i] = lastFix + 0.05; lastFix = fixed[i]; }
+  const natural = i => {
+    const L = lines[i], n = [...L.text].length;
+    let d = L.interlude ? (L.secs > 0 ? L.secs : 4) : J.clamp(0.8 + n * 0.17, 1.3, 5.2) * (T.lineScale || 1);
+    if (beat && !(L.interlude && L.secs > 0)) d = Math.max(2, Math.round(d / beat)) * beat;
+    return d;
+  };
+  const gapOf = i => (i > 0 && i < lines.length && lines[i].gapBefore ? (beat ? beat * 2 : 0.8) : 0);
+  const starts = new Array(lines.length);
+  let i = 0, t = T.offset ?? 0.4;
+  if (fixed.length && fixed[0] != null) t = fixed[0];
+  while (i < lines.length) {
+    if (fixed[i] != null) { starts[i] = fixed[i]; t = fixed[i]; i++; continue; }
+    let j = i; while (j < lines.length && fixed[j] == null) j++;
+    if (i === 0 && j < lines.length && t >= fixed[j]) t = 0;
+    const from = i > 0 ? starts[i - 1] : t;
+    for (let k = i; k < j; k++) starts[k] = k > 0 ? starts[k - 1] + natural(k - 1) + gapOf(k) : t;
+    if (j < lines.length) {
+      const room = fixed[j] - from, need = starts[j - 1] + natural(j - 1) + gapOf(j) - from;
+      if (need > room) {
+        const f = room > 0 ? room / need : 0;
+        for (let k = i; k < j; k++) starts[k] = from + (starts[k] - from) * f;
+      }
+    }
+    i = j;
+  }
+  // 再生位置挿入による個別終了時刻の維持
+  const insertionEnds = starts.map((s, idx) => {
+    const end = +project.overrides?.[idx]?.insertionEnd;
     return Number.isFinite(end) && end > s + .3 ? end : null;
   });
-  const ends = starts.map((s, i) => {
-    const inserted=insertionEnds[i];
-    if(inserted!=null)return inserted;
-    const next=starts.findIndex((_,j)=>j>i && insertionEnds[j]==null);
-    if(next>=0)return Math.max(s+.35,starts[next]);
-    const n = [...lines[i].text].length;
-    let d = J.clamp(0.8 + n * 0.17, 1.5, 5.2) * (T.lineScale || 1);
-    if (beat) d = Math.max(2, Math.round(d / beat)) * beat;
+  const ends = starts.map((s, idx) => {
+    const inserted = insertionEnds[idx];
+    if (inserted != null) return inserted;
+    const next = starts.findIndex((_, j) => j > idx && insertionEnds[j] == null);
+    if (next >= 0) return Math.max(s + 0.35, starts[next]);
+    if (T.lastDur > 0 && isFinite(+T.lastDur)) return s + Math.max(0.35, +T.lastDur);
+    const L = lines[idx], n = [...L.text].length;
+    let d = L.interlude ? (L.secs > 0 ? L.secs : 4) : J.clamp(0.8 + n * 0.17, 1.5, 5.2) * (T.lineScale || 1);
+    if (beat && !(L.interlude && L.secs > 0)) d = Math.max(2, Math.round(d / beat)) * beat;
     return s + d;
   });
-  let duration = (ends.length ? ends[ends.length - 1] : 3) + (T.tail ?? 0.9);
-  if (audio && audio.duration && T.useAudioLength !== false) duration = Math.max(audio.duration, ends.length ? ends[ends.length - 1] + 0.2 : 1);
+  const tail = T.tail != null && isFinite(+T.tail) ? Math.max(0, +T.tail) : 0.9;
+  let duration = (ends.length ? ends[ends.length - 1] : 3) + tail;
+  if (audio && audio.duration && T.useAudioLength !== false && !T.tailFixed) duration = Math.max(audio.duration, ends.length ? ends[ends.length - 1] + 0.2 : 1);
   return { starts, ends, duration, insertionEnds };
 };
 
@@ -240,11 +337,9 @@ J.lyricArea = area => {
 };
 
 J.plan = (project, audio, chain) => {
-  // Re-rolling one lyric of a 1シーン group changes only that lyric's effects: the plan is first made without those
-  // re-rolls, and the lyrics that follow keep the effects (and the block's shared looks) that plan gave them.
+  // 1行だけ再抽選しても後続行の色・背景・履歴へ波及しないように事前トレースで隔離する
   if (!chain) {
-    const rerolled = new Set(Object.entries(project.overrides || {}).filter(([k, o]) => o.seed | 0).map(([k]) => +k)
-      .filter(k => J.parseLyrics(project.lyrics).lines[k]?.group != null));
+    const rerolled = new Set(Object.entries(project.overrides || {}).filter(([k, o]) => /^\d+$/.test(k) && (o.seed | 0)).map(([k]) => +k));
     if (rerolled.size) {
       const overrides = { ...project.overrides };
       for (const k of rerolled) overrides[k] = { ...overrides[k], seed: 0, lock: false };
@@ -259,6 +354,12 @@ J.plan = (project, audio, chain) => {
   const title = project.title || parsed.meta.ti || '';
   const artist = project.artist || parsed.meta.ar || '';
   const tm = J.computeTiming(project, parsed, audio);
+  if (project.typeset) {
+    // 文字整列: 歌い出しより 0.2 秒先に歌詞を出して体感を合わせる
+    const LEAD = 0.2;
+    tm.starts = tm.starts.map(t => Math.max(0, t - LEAD));
+    tm.ends = tm.ends.map((t, i) => Math.max(tm.starts[i] + 0.3, t - LEAD));
+  }
   const fixedDuration = Number.isFinite(+project.durationOverride) && +project.durationOverride > 0 ? +project.durationOverride : null;
   if (fixedDuration != null) {
     const latestLine = tm.starts.length ? Math.max(...tm.starts) : 0;
@@ -267,8 +368,7 @@ J.plan = (project, audio, chain) => {
     tm.ends = tm.ends.map((end, i) => Math.max(tm.starts[i] + 0.04, Math.min(end, tm.duration)));
   }
   const [W, H] = J.designSize(project);
-  // enabled map: anything not explicitly switched off is on (new pack entries appear enabled in old projects);
-  // then the 追加分 / 和風 switches decide what random picks may use (a per-line override still works)
+  // enabled マップ解決
   const en = {};
   for (const g of J.GROUP_KEYS) { en[g] = {}; const src = (project.enabled || {})[g] || {}; for (const k of J.order(g)) en[g][k] = src[k] !== false && (!J.randomOk || J.randomOk(project, g, k)); }
   const plan = {
@@ -277,10 +377,13 @@ J.plan = (project, audio, chain) => {
     duration: tm.duration, styleKey: project.style, style: st, fx, seed: project.seed,
     lines: [], cuts: [], events: [], beats: audio && audio.beats ? audio.beats.slice() : [],
     hud: fx.hud === 'on' ? true : fx.hud === 'off' ? false : !!st.hud,
-    keyBg: J.keyMode ? J.keyMode(project) : null,   // 'green' | 'black' | null — 合成用の背景
-    lang: J.resolveLang ? J.resolveLang(project) : 'ja',   // 歌詞の言語 (auto → detected)
+    keyBg: J.keyMode ? J.keyMode(project) : null,
+    typeset: !!project.typeset,
+    fadeOut: { video: Math.max(0, +((project.fadeOut && project.fadeOut.video) || 0)), audio: Math.max(0, +((project.fadeOut && project.fadeOut.audio) || 0)) },
+    lang: J.resolveLang ? J.resolveLang(project) : 'ja',
   };
-  if (J.setLang) J.setLang(plan.lang);                     // chunking + measuring below use this language
+  if (J.setLang) J.setLang(plan.lang);
+  if (J.setTypeset) J.setTypeset(plan.typeset);
   const beats = plan.beats;
   const snap = (t) => {
     if (!beats.length || !(project.timing && project.timing.snap)) return t;
@@ -344,6 +447,34 @@ J.plan = (project, audio, chain) => {
     const lineSeed = ov.lock && ov.lockedSeed != null ? ov.lockedSeed : J.h(project.seed, li + 1, ov.seed | 0);
     const rng = J.rng(lineSeed);
     const chainMark = chain ? { h: history.length, b: bgHistory.length, f: fxHistory.length } : null;
+    if (ln.interlude) {
+      // 明示的な [間奏] 行：背景グラフィック・装飾・画面効果のみを生成
+      plan.lines.push({ index: li, text: '', interlude: true, secs: ln.secs, gapBefore: !!ln.gapBefore, start: s, end: e, visEnd: e, note: null, impact: false, emph: [], soft: [], group: ln.group, avoidOverlap: !!ln.avoidOverlap, chunks: [], seed: lineSeed });
+      const dur = e - s, showTitle = dur >= 6 && !!(title || artist);
+      const bg = ov.bg && J.BG[ov.bg] ? ov.bg : pickBg(rng, st, en, fx, bgHistory); bgHistory.push(bg);
+      const bgP = J.BG[bg] && J.BG[bg].plan ? J.BG[bg].plan(rng, st) : {};
+      const decor = Array.isArray(ov.decor) ? ov.decor.filter(id => J.DECOR[id]).map(id => decorParams(rng, id)) : pickDecor(rng, st, en, Object.assign({}, fx, { decor: Math.max(0.6, fx.decor) }), 'interlude', history);
+      const cam = ov.cam && J.CAMERA[ov.cam] ? ov.cam : ((ov.seed | 0) > 0 ? pickCam(rng, st, en, fx, J.LAYOUTS.interlude, false, history) : 'push');
+      const camP = cam !== 'push' && J.CAMERA[cam] && J.CAMERA[cam].plan ? J.CAMERA[cam].plan(rng, st) : {};
+      const icut = makeCut({
+        text: '', lineText: '', line: li, start: s, end: e,
+        layout: 'interlude', enter: 'blur', exit: 'blur', hold: 'still', inDur: 0.4, outDur: 0.4,
+        params: { variant: 'quiet', showTitle, titleText: showTitle ? [title, artist].filter(Boolean).join('  /  ') : '' },
+        decor, scheme: schemeIdx, seed: J.h(lineSeed, 405), bg, bgP, cam, camP
+      });
+      plan.cuts.push(icut);
+      if (en.fx == null || en.fx.chroma !== false) addEvent(s, 'chroma', 1 + fx.chroma, 0.25);
+      for (let t = s + 1.2; t < e - 0.8; t += J.clamp(dur / 4, 1.6, 3.2)) {
+        const pick = pickFx(rng, st, en, fx, false, fxHistory, 'mid');
+        if (pick) { const D2 = J.FXE[pick]; addEvent(t, pick, (D2.amp || 1) * 0.6, (D2.dur || 3) / 24); fxHistory.push(pick); }
+      }
+      if (chain?.record) chain.record.lines[li] = { h: history.slice(chainMark.h), b: bgHistory.slice(chainMark.b), f: fxHistory.slice(chainMark.f), scheme: schemeIdx };
+      else if (chain?.replay && rerolled(li)) {
+        const r = chain.replay.lines[li];
+        if (r) { history.length = chainMark.h; history.push(...r.h); bgHistory.length = chainMark.b; bgHistory.push(...r.b); fxHistory.length = chainMark.f; fxHistory.push(...r.f); schemeIdx = r.scheme; }
+      }
+      return;
+    }
     const n = [...ln.text.replace(/\s+/g, '')].length;
     const cutTimes = (project.timing && project.timing.cutTimes) || {};
     const interludeTime = cutTimes[`${li}:interlude`];
@@ -353,19 +484,19 @@ J.plan = (project, audio, chain) => {
     const D = visEnd - s;
     plan.lines.push({ index: li, text: ln.text, start: s, end: e, visEnd, note: ln.note, impact: ln.impact, emph: ln.emph, soft: ln.soft, group: ln.group, avoidOverlap: !!ln.avoidOverlap, chunks: null, seed: lineSeed });
     const multiline = ln.text.includes('\n');
-    const chunks = ln.manual || (multiline ? [ln.text] : J.chunkText(ln.text));
+    const chunks = ln.manual || (multiline ? [ln.text] : (plan.lang === 'en' ? J.phraseChunks(J.chunkText(ln.text)) : J.chunkText(ln.text)));
     plan.lines[li].chunks = chunks;
     const L = J.lerp(1.3, 0.5, ov.divisionDensity ?? fx.density);
     let nC = Math.round(D / L);
     const maxC = chunks.length + (chunks.length >= 2 && D > 2.0 ? 1 : 0);
     nC = J.clamp(nC, 1, Math.max(1, maxC));
     if (ov.single) nC = 1;
-    // groups of chunks
+    // カット単位へのグループ化
     let groups;
     const nG = Math.min(nC, chunks.length);
     if (multiline && !ov.single) groups = chunks;
     else if (nG <= 1) groups = [ln.text];
-    else groups = partition(chunks, nG).map(g => g.join(/[A-Za-z]/.test(g.join('')) ? ' ' : ''));
+    else groups = partition(chunks, nG).map(g => J.joinWords ? J.joinWords(g) : g.join(/[A-Za-z]/.test(g.join('')) ? ' ' : ''));
     // A locked line keeps the division it had when it was locked, as long as its text is unchanged.
     const lockedUnits = ov.lock && ov.lockedUnits?.text === ln.text && Array.isArray(ov.lockedUnits.groups) && ov.lockedUnits.groups.length ? ov.lockedUnits : null;
     if (lockedUnits) groups = lockedUnits.groups.slice();
@@ -502,7 +633,7 @@ J.plan = (project, audio, chain) => {
     });
     // interlude in long gaps
     const nextStart = li < parsed.lines.length - 1 ? tm.starts[li + 1] : null;
-    if (nextStart != null && nextStart - visEnd > 1.3) {
+    if (nextStart != null && nextStart - visEnd > 1.3 && !parsed.lines[li + 1].interlude) {
       const r2 = J.rng(J.h(lineSeed, 404));
       plan.cuts.push(makeCut({ text: title || '', lineText: '', line: li, part: 'interlude', start: visEnd, end: nextStart, layout: 'interlude', enter: 'blur', exit: 'blur', hold: 'still', inDur: 0.3, outDur: 0.3, params: J.LAYOUTS.interlude.plan(r2), decor: pickDecor(r2, st, en, Object.assign({}, fx, { decor: 1 }), 'interlude'), scheme: schemeIdx, seed: J.h(lineSeed, 405) }));
     }
@@ -574,14 +705,15 @@ J.plan = (project, audio, chain) => {
   });
 
   // outro (後奏): 最後の歌詞終了時刻から楽曲終了時刻までの空隙を検出し、ビートに同期して複数サブカットに自動分割
+  // 「最後の歌詞＋余韻で終える(tailFixed)」が有効な場合は抑止する
   let maxLyricEnd = 0;
   for (const cut of plan.cuts) {
-    if (cut.line >= 0 && Number.isInteger(cut.part)) {
+    if (cut.line >= 0 && (Number.isInteger(cut.part) || cut.layout === 'interlude')) {
       maxLyricEnd = Math.max(maxLyricEnd, cut.end);
     }
   }
   const outroGap = plan.duration - maxLyricEnd;
-  if (maxLyricEnd > 0 && outroGap >= 0.8) {
+  if (maxLyricEnd > 0 && outroGap >= 0.8 && !(project.timing && project.timing.tailFixed)) {
     // 適切なサブカット数を算出 (1カットあたり約1.8秒〜2.5秒を理想とする)
     const nOutro = outroGap < 2.5 ? 1 : Math.min(8, Math.max(2, Math.round(outroGap / 2.1)));
     const bounds = [maxLyricEnd];

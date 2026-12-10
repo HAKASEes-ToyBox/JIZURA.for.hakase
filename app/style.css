@@ -939,3 +939,20 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 .se-target-field { display: flex; align-items: center; gap: 8px; font-size: 12px; margin: 0; }
 .se-footer-btns { display: flex; gap: 8px; justify-content: flex-end; }
 
+/* --- Official v0.14 UI integrations --- */
+.sec-btns { display: inline-flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
+.sec-btns > * { white-space: nowrap; }
+.sec-btns label.file.small { padding: 3px 8px; font-size: 12px; border-style: solid; border-color: var(--line); background: transparent; color: inherit; }
+.sec-btns label.file.small:hover { border-color: var(--amber); }
+.tapbox .tap-opts { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.tapbox .tap-opts label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
+.tapbox .tap-opts input[type=checkbox] { accent-color: var(--amber); }
+.batch-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--r); background: rgba(255,255,255,0.03); font-size: 11px; }
+.batch-bar[hidden] { display: none; }
+.batch-bar button { font-size: 11px; padding: 2px 7px; }
+.lyric-ln .ln-sel { grid-column: 1; grid-row: 2; justify-self: center; align-self: start; margin: 5px 0 0; accent-color: var(--amber); cursor: pointer; }
+.ln-interlude { border-left: 3px solid rgba(22, 244, 212, 0.55) !important; background: rgba(22, 244, 212, 0.03); }
+.ln-interlude .txt b { color: var(--cyan); font-weight: 600; margin-right: 4px; }
+#btnLoop[data-mode="line"], #btnLoop[data-mode="cut"] { color: var(--amber); border-color: var(--amber); }
+#btnLoop[aria-pressed="false"] { opacity: 0.55; }
+
