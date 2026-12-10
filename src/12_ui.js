@@ -381,14 +381,14 @@ function sizeViewport() {
 function syncMainMediaPreview() {
   if(!$('cutDetailsDialog')?.open&&!$('effectFavoritesDialog')?.open&&!($('exportDlg')?.open&&S.exportKind==='short'))J.syncMediaPreview(S.plan,S.t,S.playing);
 }
-function drawPreviewFrame(ctx, {renderer=S.renderer,fast=false}={}) {
+function drawPreviewFrame(ctx, {renderer=S.renderer,fast=false,time=S.t}={}) {
   const previewCuts = S.areaEdit && S.areaEdit.kind === 'lyric' && S.areaEdit.draft ? S.plan.cuts.filter(cut => cut.line === S.areaEdit.index) : [];
   const previousAreas = previewCuts.map(cut => cut.area);
   previewCuts.forEach(cut => { cut.area = { ...S.areaEdit.draft, angle: S.areaEdit.angle }; });
   const edit = S.areaEdit, mediaCut = edit && edit.kind !== 'lyric' && S.plan[edit.kind].cuts[edit.index];
   const previousMedia = mediaCut && { placement: mediaCut.placement, zoom: mediaCut.zoom, hold: mediaCut.hold, enter: mediaCut.enter, exit: mediaCut.exit, trans: mediaCut.trans };
   if (mediaCut) Object.assign(mediaCut, { placement: { cx: edit.draft.x + edit.draft.w / 2, cy: edit.draft.y + edit.draft.h / 2, w: edit.draft.w, h: edit.draft.h, lockAspect: edit.lockAspect, angle: edit.angle }, zoom: 100, hold: 'still', enter: 'cut', exit: 'cut', trans: undefined });
-  try { renderer.frame(ctx, S.plan, S.t, { scale: ctx.canvas.width / S.plan.W, fast, noTrans: !!edit, noPost: !!edit, previewEdit: !!edit && edit.kind !== 'lyric', noForeground: !!edit && edit.kind === 'media' }); }
+  try { renderer.frame(ctx, S.plan, time, { scale: ctx.canvas.width / S.plan.W, fast, noTrans: !!edit, noPost: !!edit, previewEdit: !!edit && edit.kind !== 'lyric', noForeground: !!edit && edit.kind === 'media' }); }
   finally { previewCuts.forEach((cut, i) => { cut.area = previousAreas[i]; }); if (mediaCut) Object.assign(mediaCut, previousMedia); }
 }
 function draw() {
@@ -1311,6 +1311,7 @@ function openCutDetails(layer,index,part=0) {
     motionScale:['動きの倍率','Motion scale'],contentScale:['文字サイズ倍率','Text scale'],effectSettings:['演出パラメータ','Effect parameters'],
     motion:['動きの強さ','Motion amount'],treatment:['加工の強さ','Treatment amount'],duration:['登場・退場時間（秒）','Entrance / exit duration (s)'],bpm:['BPM','BPM'],beatOffset:['拍の開始位置（秒）','Beat offset (s)'],x:['左位置','Left'],y:['上位置','Top'],cx:['中心 X','Center X'],cy:['中心 Y','Center Y'],w:['幅','Width'],h:['高さ','Height'],angle:['角度（度）','Angle (degrees)'],lockAspect:['縦横比を固定','Lock aspect ratio'],
     untilNext:['次カット再生まで','Until the next cut'],endTime:['終了位置（秒）','End position (s)'],technique:['手法','Technique'],entrance:['登場','Entrance'],departure:['退場','Exit'],itemId:['素材','Asset'],frontmost:['最前に表示','Frontmost'],blend:['合成方法','Blend mode'],opacity:['不透明度（％）','Opacity (%)'],videoLoop:['動画をループ再生','Loop video'],videoStart:['素材の再生開始位置（秒）','Source start time (s)'],videoDuration:['動画の長さ（秒）','Video duration (s)'],chromaKey:['クロマキー合成','Chroma key'],chromaColor:['クロマキー色','Key color'],
+    animationLoop:['アニメーションの再生','Animation playback'],animationStart:['アニメーションの開始位置（秒）','Animation start time (s)'],
     font:['フォント','Font'],size:['サイズ','Size'],scale:['倍率','Scale'],rotation:['回転','Rotation'],color:['色','Color'],alpha:['不透明度','Opacity'],seed:['乱数シード','Random seed'],n:['個数','Count'],id:['種類','Type'],sx:['横方向倍率','Horizontal scale'],sy:['縦方向倍率','Vertical scale'],
   };
   const label = key => ({enterP:L('登場の詳細','Entrance parameters'),holdP:L('保持の詳細','Hold parameters'),exitP:L('退場の詳細','Exit parameters'),techniqueP:L('手法の詳細','Technique parameters'),entranceP:L('登場の詳細','Entrance parameters'),departureP:L('退場の詳細','Exit parameters')}[key]) || (names[key] ? L(...names[key]) : J.detailFieldLabel(key));
@@ -1319,7 +1320,7 @@ function openCutDetails(layer,index,part=0) {
     const def=root==='decor'?J.DECOR[current.decor?.[+index]?.id]:g?(lyric?J.registry(g)[current[g]]:J.MEDIA_TECH[current[g]]):null;
     const names=def?.customDefinition?.labels?.[field];return names?L(names.ja||field,names.en||names.ja||field):null;
   }
-  const nativeKeys = lyric ? ['frontmost','blend','opacity'] : ['itemId','technique','entrance','departure','blend','opacity','placement','videoLoop','videoStart','videoDuration','chromaKey','chromaColor'];
+  const nativeKeys = lyric ? ['frontmost','blend','opacity'] : ['itemId','technique','entrance','departure','blend','opacity','placement','videoLoop','videoStart','videoDuration','animationLoop','animationStart','chromaKey','chromaColor'];
   function preview() {
     rememberDetail();
     clearTimeout(previewTimer);
@@ -1358,6 +1359,7 @@ function openCutDetails(layer,index,part=0) {
     schedulePreview();
   }
   function options(field) {
+    if(field==='animationLoop') return [['auto',L('ファイルの設定通り','As specified by the file')],['once',L('1回再生','Play once')],['loop',L('繰り返し再生','Loop')]];
     if(field==='blend') return ['normal','multiply','screen','overlay'].map((v,i)=>[v,[L('通常','Normal'),L('乗算','Multiply'),L('スクリーン','Screen'),L('オーバーレイ','Overlay')][i]]);
     if(field==='itemId') return [['',L('画像無し','No image')],...J.mediaCopyItems(layer).map(a=>[a.id,a.name]),...S.project[layer].items.map(a=>[a.id,a.name])];
     if(field==='scheme') return S.plan.style.schemes.map((_,i)=>[String(i),String(i+1)]);
@@ -1387,7 +1389,11 @@ function openCutDetails(layer,index,part=0) {
       }else ((project.detailRandomExclusions ||= {})[pool.group] ||= {})[value]=true;
     }
   }
-  let detailSearchPopup=null;
+  let detailSearchPopup=null,detailFontPreviewMode='name';
+  const detailFontName=key=>{
+    const font=J.FONTS[key];if(!font)return key;
+    return font.composite?font.label:(J.faceOf?.(key).label||font.label||key);
+  };
   function closeDetailSearch(){detailSearchPopup?.remove();detailSearchPopup=null;}
   function attachDetailSearch(select){
     if(select.dataset.searchAttached)return;select.dataset.searchAttached='true';
@@ -1395,11 +1401,32 @@ function openCutDetails(layer,index,part=0) {
       if(select.disabled)return;
       closeDetailSearch();
       const popup=document.createElement('div');popup.className='detail-search-popup';popup.setAttribute('popover','auto');
+      const fontMenu=select.dataset.detailFont==='true';
+      const lyricText=fontMenu?String(refreshPreview().text??'').replace(/\s+/gu,' ').trim():'';
+      const chars=Array.from(lyricText),lyricSample=chars.slice(0,120).join('')+(chars.length>120?'…':'')||L('（歌詞なし）','(No lyrics)');
       const search=document.createElement('input');search.type='search';search.placeholder=L('あいまい検索','Fuzzy search');search.setAttribute('aria-label',search.placeholder);search.autocomplete='off';search.value=initial;
       const list=document.createElement('div');list.className='detail-search-options';list.setAttribute('role','listbox');
       list.setAttribute('aria-label',select.closest('label')?.querySelector('span')?.textContent||search.placeholder);
-      popup.append(search,list);dialog.append(popup);detailSearchPopup=popup;
+      popup.append(search);
+      const modes=[];
+      if(fontMenu){
+        const controls=document.createElement('div');controls.className='detail-font-preview-modes';controls.setAttribute('role','group');controls.setAttribute('aria-label',L('フォントの表示','Font preview'));
+        for(const [mode,ja,en] of [['name','フォント名を表示','Show font names'],['lyrics','歌詞を表示','Show lyrics']]){
+          const button=document.createElement('button');button.type='button';button.dataset.fontPreviewMode=mode;button.textContent=L(ja,en);
+          button.addEventListener('click',()=>{detailFontPreviewMode=mode;filter();search.focus({preventScroll:true});});controls.append(button);modes.push(button);
+        }
+        popup.append(controls);
+      }
+      popup.append(list);dialog.append(popup);detailSearchPopup=popup;
       let items=[],active=-1;
+      const fontRequests=new Set();
+      const fontSample=(key,text,size)=>{
+        const span=document.createElement('span');span.className='detail-font-sample';span.style.font=J.fontCSS(key,size);
+        if(J.FONTS[key]?.composite){
+          for(const char of text){const glyph=document.createElement('span');glyph.style.font=J.fontCSS(key,size,char);glyph.textContent=char;span.append(glyph);}
+        }else span.textContent=text;
+        return span;
+      };
       const highlight=index=>{
         active=index;items.forEach((item,i)=>{item.classList.toggle('active',i===active);item.setAttribute('aria-selected',String(i===active));});
         if(items[active]){search.setAttribute('aria-activedescendant',items[active].id);items[active].scrollIntoView({block:'nearest'});}
@@ -1413,19 +1440,33 @@ function openCutDetails(layer,index,part=0) {
       };
       const filter=()=>{
         list.replaceChildren();items=[];const matches=J.detailSearchQuery(search.value);let group=null;
+        const fontKeys=new Set(),fontTexts=[];
+        for(const button of modes)button.setAttribute('aria-pressed',String(button.dataset.fontPreviewMode===detailFontPreviewMode));
         for(const option of select.options){
           const parent=option.parentElement,groupName=parent.tagName==='OPTGROUP'?parent.label:'';
-          if(option.disabled||parent.disabled||!matches(option.textContent+' '+option.value+' '+groupName))continue;
+          if(option.disabled||parent.disabled||!matches(option.textContent+' '+option.value+' '+groupName+' '+J.detailSearchAlt(option.value)))continue;
           if(groupName&&group!==groupName){const heading=document.createElement('div');heading.className='detail-search-group';heading.textContent=groupName;list.append(heading);}group=groupName;
           const item=document.createElement('div');item.setAttribute('role','option');item.id='cutDetailSearchOption'+items.length;item.textContent=option.textContent;
-          item.className='detail-search-option';item.dataset.value=option.value;item.onclick=()=>choose(option);list.append(item);items.push(item);
+          if(fontMenu&&J.FONTS[option.value]){
+            const key=option.value,name=option.textContent,sample=detailFontPreviewMode==='lyrics'?lyricSample:name;
+            item.classList.add('detail-font-option');item.replaceChildren(fontSample(key,sample,16));item.setAttribute('aria-label',name);item.title=name+(detailFontPreviewMode==='lyrics'?'\n'+sample:'');
+            if(detailFontPreviewMode==='lyrics'){const caption=fontSample(key,name,11);caption.classList.add('detail-font-name');item.append(caption);}
+            fontKeys.add(key);fontTexts.push(sample,name);
+            if(J.FONTS[key].composite)for(const char of sample+name)fontKeys.add(J.fontForChar(key,char));
+          }
+          item.classList.add('detail-search-option');item.dataset.value=option.value;item.onclick=()=>choose(option);list.append(item);items.push(item);
         }
         if(!items.length){const empty=document.createElement('div');empty.className='detail-search-empty';empty.textContent=L('該当する項目がありません','No matching options');empty.setAttribute('role','status');list.append(empty);}
         highlight(Math.max(0,items.findIndex(item=>item.dataset.value===select.value)));
+        if(fontKeys.size){
+          const keys=[...fontKeys],text=fontTexts.join(''),request=JSON.stringify([keys,text]);
+          if(!fontRequests.has(request)){fontRequests.add(request);J.ensureFonts(text,keys).catch(()=>{});}
+        }
       };
       search.addEventListener('input',filter);
       search.addEventListener('keydown',e=>{
         if(e.isComposing)return;
+        if(e.key==='Tab'&&fontMenu)return;
         if(['ArrowDown','ArrowUp','Enter','Escape','Tab'].includes(e.key)){
           if(e.key!=='Tab')e.preventDefault();e.stopPropagation();
           if(e.key==='Escape'||e.key==='Tab'){closeDetailSearch();select.focus();}
@@ -1434,6 +1475,12 @@ function openCutDetails(layer,index,part=0) {
         }
       });
       popup.addEventListener('click',e=>e.stopPropagation());
+      if(fontMenu){
+        popup.addEventListener('keydown',e=>{
+          if(e.key==='Escape'){e.preventDefault();e.stopPropagation();closeDetailSearch();select.focus();}
+          else if(e.key==='Tab')setTimeout(()=>{if(popup.isConnected&&!popup.contains(document.activeElement))closeDetailSearch();},0);
+        });
+      }
       popup.addEventListener('toggle',e=>{if(e.newState==='closed'){popup.remove();if(detailSearchPopup===popup)detailSearchPopup=null;}});
       const rect=select.getBoundingClientRect(),width=Math.min(Math.max(rect.width,240),innerWidth-16);
       popup.style.width=width+'px';popup.style.left=Math.max(8,Math.min(rect.left,innerWidth-width-8))+'px';
@@ -1539,10 +1586,13 @@ function openCutDetails(layer,index,part=0) {
     if(decorMode)value=value==='count'?'count':'index';
     const modeChoices=decorMode?(decorId==='indexNum'?[["index",L('少なく回転','Fewer digit rolls')],["count",L('多く回転','More digit rolls')]]:[["index",L('カットの通し番号','Cut number')],["count",L('開始値から終了値へ変化','Animate from start to end')]]):null;
     const choices=modeChoices || (/^fonts\.[^.]+\.\d+$/.test(path)||(path.startsWith('params.')&&typeof value==='string'&&J.FONTS[value])?Object.entries(J.FONTS).map(([id,d])=>[id,d.name||id]):/^effectEvents\.\d+\.type$/.test(path)?Object.entries(J.FXE).map(([id,d])=>[id,d.name||id]):field==='id'&&!path.startsWith('decor.')?null:options(field)); const input=document.createElement(choices?'select':field==='text'?'textarea':'input');input.dataset.detailField=path;
+    const fontChoice=choices&&(field==='font'||/^fonts\.[^.]+\.\d+$/.test(path)||(path.startsWith('params.')&&typeof value==='string'&&J.FONTS[value]));
+    if(fontChoice)input.dataset.detailFont='true';
     if(choices) { for(const [v,n] of choices) input.add(new Option(n,v));if(value!=null&&!choices.some(([v])=>String(v)===String(value))) input.add(new Option(String(value),String(value)));input.value=value??''; }
     else if(typeof value==='boolean'){input.type='checkbox';input.checked=value;}
     else if(typeof value==='number'){input.type='number';input.step='any';input.value=+(value*factor).toFixed(6); if(['w','h','n','inDur','outDur','transDur','duration','stagger','motionScale','contentScale','videoStart','videoDuration','opacity'].includes(field)) input.min=field==='videoDuration'?.04:0; if(field==='opacity')input.max=100;}
     else {if(field!=='text')input.type=/^#[0-9a-f]{6}$/i.test(value||'')?'color':'text';input.value=value??'';}
+    if(fontChoice){for(const option of input.options)if(J.FONTS[option.value])option.textContent=detailFontName(option.value);}
     if(lyric && field==='frontmost' && cut.emphasis){input.disabled=true;input.title=emphasisFrontmostHint();}
     if(typeof value==='number' && ['inDur','outDur','transDur'].includes(path))input.max=Math.max(0,current.end-current.start)*.45;
     input.addEventListener('change',()=>{
@@ -1605,6 +1655,7 @@ function openCutDetails(layer,index,part=0) {
     }
     for(const field of nativeKeys) {
       if(['videoLoop','videoStart','videoDuration','chromaKey','chromaColor'].includes(field)&&current.type!=='video')continue;
+      if(['animationLoop','animationStart'].includes(field)&&!current.animation)continue;
       let value=draft[field]??current[field];
       if(['technique','entrance','departure'].includes(field)&&Object.hasOwn(draft,field))value=draft[field]??'';
       if(field==='placement')value ||= {cx:.5,cy:.5,w:1,h:1,angle:0,lockAspect:true};
@@ -1634,7 +1685,7 @@ function openCutDetails(layer,index,part=0) {
       fieldEditor(grid,field,clone(value),v=>write(field,field==='scheme'?+v:v,false));
     }
     const categories=[
-      ['basic',L('基本','Basic'),['start','untilNext','endTime','lock','text','note','itemId','frontmost','blend','opacity','videoLoop','videoStart','videoDuration','chromaKey','chromaColor']],
+      ['basic',L('基本','Basic'),['start','untilNext','endTime','lock','text','note','itemId','frontmost','blend','opacity','videoLoop','videoStart','videoDuration','animationLoop','animationStart','chromaKey','chromaColor']],
       ['style',L('スタイル','Style'),['layout','params','scheme','fonts','palette','fontParams','effectStyle']],
       ['motion',L('モーション','Motion'),['techniqueP','entranceP','departureP','enterP','holdP','exitP','technique','entrance','departure','enter','hold','exit','inDur','outDur','stagger','motionScale','cam','camP','independentPhases']],
       ['effects',L('加工・演出','Effects'),['treat','treatP','bg','bgP','trans','transP','transDur','effectSettings','effectFx','effectEvents']],
@@ -1855,9 +1906,11 @@ function openTimelineCutMenu(trigger) {
     return `<button type="button" role="${toggle?'menuitemcheckbox':'menuitem'}" ${toggle?`aria-checked="${active}"`:''} data-action="${action}" data-layer="${layer}" data-index="${index}" data-part="${part}">${ICON[action]}<span>${labels[action]}</span>${active?'<span class="menu-check" aria-hidden="true">✓</span>':''}</button>`;
   }).join('');
   document.body.append(menu);timelineCutMenu={menu,controller,trigger};trigger.setAttribute('aria-expanded','true');
-  const r=trigger.getBoundingClientRect(),box=menu.getBoundingClientRect();
-  menu.style.left=Math.max(8,Math.min(r.left,innerWidth-box.width-8))+'px';
-  menu.style.top=Math.max(8,Math.min(r.bottom+4,innerHeight-box.height-8))+'px';
+  const place=()=>{const r=trigger.getBoundingClientRect(),box=menu.getBoundingClientRect();
+    menu.style.left=Math.max(8,Math.min(r.left,innerWidth-box.width-8))+'px';
+    menu.style.top=Math.max(8,Math.min(r.bottom+4,innerHeight-box.height-8))+'px';
+    return r.bottom>0&&r.top<innerHeight&&r.right>0&&r.left<innerWidth;};
+  place();
   menu.addEventListener('click',e=>{const button=e.target.closest('button');if(!button)return;e.stopPropagation();closeTimelineCutMenu();if(!S.exporting&&!S.tap)performTimelineAction(button);},{signal});
   menu.addEventListener('keydown',e=>{
     e.stopPropagation();
@@ -1868,7 +1921,7 @@ function openTimelineCutMenu(trigger) {
   },{signal});
   document.addEventListener('pointerdown',e=>{if(!menu.contains(e.target)&&!trigger.contains(e.target))closeTimelineCutMenu();},{capture:true,signal});
   window.addEventListener('resize',()=>closeTimelineCutMenu(),{signal});
-  document.addEventListener('scroll',e=>{if(!menu.contains(e.target))closeTimelineCutMenu();},{capture:true,signal});
+  document.addEventListener('scroll',e=>{if(!menu.contains(e.target)&&!place())closeTimelineCutMenu();},{capture:true,signal});
   menu.querySelector('button').focus();
 }
 function performTimelineAction(control) {
@@ -2843,6 +2896,7 @@ function splitMediaCut(layer,randomLeft=false,randomRight=false) {
     second.videoDuration=cut.end-time;
     first.videoLoop=second.videoLoop=cut.videoLoop;
   }
+  if(cut.animation){first.animationStart=cut.animationStart;second.animationStart=cut.animationStart+time-cut.start;first.animationLoop=second.animationLoop=cut.animationLoop;}
   cuts.forEach((c,i)=>{
     const next=i>index?i+1:i;
     overrides[next]=i===index?first:{...clone(m.cutOverrides[i] || {}),itemId:c.itemId};
@@ -2933,7 +2987,7 @@ function importProgressDialog(id, heading, delay=0) {
   };
 }
 async function addMediaFiles(files, layer) {
-  files=files.filter(file=>/^(image|video)\//.test(file.type));
+  files=files.filter(file=>/^(image|video)\//.test(file.type)||/\.(png|apng|gif)$/i.test(file.name));
   if(!files.length)return;
   if(S.projectBusy || S.exporting){toast(J.mediaLabel('処理が完了してから素材を追加してください','Wait for the current operation before adding assets'));return;}
   S.projectBusy=true;
@@ -2943,7 +2997,7 @@ async function addMediaFiles(files, layer) {
   for (const [index,file] of files.entries()) {
     const report=(text,value=null)=>loading.report(text+` (${index+1}/${files.length})：${file.name}`,value);
     report(J.mediaLabel('読み込み中','Loading'));
-    const type = file.type.startsWith('image/') ? 'image' : file.type.startsWith('video/') ? 'video' : null;
+    const type = file.type.startsWith('image/') || /\.(png|apng|gif)$/i.test(file.name) ? 'image' : J.isVideoFile(file) ? 'video' : null;
     if (!type) continue;
     const existing = m.items.find(x => x.name === file.name && x.size === file.size && !J.mediaAssets.has(x.id));
     const item = existing || { id: crypto.randomUUID(), name: file.name, size: file.size, type };
@@ -3017,6 +3071,10 @@ function renderMediaLines() {
     li.querySelector('.time').addEventListener('change', e => { m.timing.lineTimes[i] = Math.max(0, parseFloat(e.target.value) || 0); replan(); });
     li.querySelector('.media-cut-file').addEventListener('change', e => setMediaCutAsset(layer,i,e.target.value || null));
     li.querySelector('.media-technique').addEventListener('change', e => { if (e.target.value !== 'legacy') { mediaOv(i, { technique: e.target.value || null, lock: false, lockedTechnique: undefined }, layer); replan(); } });
+    if(cut.animation){
+      li.querySelector('.meta').insertAdjacentHTML('beforeend',`<label class="media-video-loop">${J.mediaLabel('アニメーションの再生','Animation playback')}<select class="media-animation-loop">${[['auto',J.mediaLabel('ファイルの設定通り','As specified by the file')],['once',J.mediaLabel('1回再生','Play once')],['loop',J.mediaLabel('繰り返し再生','Loop')]].map(([value,label])=>`<option value="${value}" ${cut.animationLoop===value?'selected':''}>${label}</option>`).join('')}</select></label>`);
+      li.querySelector('.media-animation-loop').onchange=e=>{mediaOv(i,{animationLoop:e.target.value},layer);replan();};
+    }
     const videoLoop = li.querySelector('.media-video-loop input');
     if (videoLoop) videoLoop.addEventListener('change', e => { mediaOv(i, { videoLoop: e.target.checked }); replan(); });
     const videoStart = li.querySelector('.media-video-start');
@@ -3118,7 +3176,7 @@ function renderCompositeFonts() {
   const selected = base.value; base.innerHTML = choices;
   if (selected && J.FONTS[selected]) base.value = selected;
   const parts = $('compositeParts'), existing = Object.fromEntries([...parts.querySelectorAll('select')].map(el => [el.dataset.part, el.value]));
-  parts.innerHTML = Object.entries(J.COMPOSITE_PARTS).map(([key, label]) => `<label>${label}<select data-part="${key}"><option value="">ベースを使用</option>${choices}</select></label>`).join('');
+  parts.innerHTML = J.compositeParts().map(([key, label]) => `<label>${label}<select data-part="${key}"><option value="">ベースを使用</option>${choices}</select></label>`).join('');
   for (const select of parts.querySelectorAll('select')) if (existing[select.dataset.part]) select.value = existing[select.dataset.part];
   $('compositeList').innerHTML = (S.project.compositeFonts || []).map(def => `<div class="composite-saved"><span>${escapeHtml(def.name)}</span><button type="button" data-key="${escapeHtml(def.key)}" aria-label="${escapeHtml(def.name)}を削除">×</button></div>`).join('');
 }
@@ -3197,25 +3255,6 @@ function commit() {              // call after changing the look
   const s = lookSnap();
   if (H.list[H.i] !== s) { H.list = H.list.slice(0, H.i + 1); H.list.push(s); H.i = H.list.length - 1; }
   if (H.list.length > 80) { H.list.splice(0, H.list.length - 80); H.i = H.list.length - 1; }
-  updateHist();
-}
-function histGo(d) {
-  if (S.exporting) return;
-  remember();                    // hand edits made since the last step become a stop of their own
-  const j = H.i + d; if (j < 0 || j >= H.list.length) return;
-  H.i = j;
-  const { mediaEffects, ...look } = JSON.parse(H.list[j]);
-  Object.assign(S.project, look);
-  for (const layer of ['foreground', 'media']) S.project[layer].effects = mediaEffects[layer];
-  fontKey = ''; syncUI(); replan(); updateHist();
-  toast(`${j + 1} / ${H.list.length} 案目`);
-  restartPreview();
-}
-function updateHist() {
-  const canB = H.i > 0, canF = H.i < H.list.length - 1;
-  ['btnPrev', 'btnPrev2'].forEach(id => { $(id).disabled = !canB; });
-  ['btnNext', 'btnNext2'].forEach(id => { $(id).disabled = !canF; });
-  $('histPos').textContent = H.list.length > 1 ? `${H.i + 1} / ${H.list.length}` : '';
 }
 
 /* ---------------- おまかせ ---------------- */
@@ -3383,7 +3422,7 @@ function renderFx() {
   $('seed').value = S.project.seed;
 }
 
-/* ---------------- technique tab ---------------- */
+/* ---------------- techniques in the lyrics tab ---------------- */
 const GROUPS = [['layout', 'レイアウト'], ['enter', '登場'], ['hold', '保持'], ['exit', '退場'], ['decor', '装飾'], ['treat', '文字の加工'], ['bg', '背景'], ['cam', 'カメラ'], ['fx', '画面効果'], ['trans', 'カット間のつなぎ']];
 const openGroups = new Set();
 function techItems(g) { return J.order(g).filter(k => J.registry(g)[k] && !J.registry(g)[k].special); }
@@ -3391,7 +3430,7 @@ function renderTech() {
   const lyricEffects = J.lyricEffectSettings(S.project);
   $('lyricAutoPlacement').checked = lyricEffects.autoPlacement;
   $('lyricAvoidForeground').checked = lyricEffects.avoidForeground;
-  // 「画面中央を避ける」 (詳細 > 手法) and 「歌詞が画面中央を避ける」 (かんたん) are the same setting.
+  // 「画面中央を避ける」 (詳細 > 歌詞) and 「歌詞が画面中央を避ける」 (かんたん) are the same setting.
   for (const input of document.querySelectorAll('.avoid-center-toggle')) input.checked = lyricEffects.avoidCenter && lyricEffects.autoPlacement;
   $('lyricAvoidCenter').disabled = !lyricEffects.autoPlacement;
   $('lyricGroupAvoidanceStrength').value = lyricEffects.lyricAvoidanceStrength;
@@ -3410,7 +3449,7 @@ function renderTech() {
   let total = 0, onAll = 0;
   GROUPS.forEach(([g, label]) => {
     const tbl = J.registry(g), items = techItems(g), en = S.project.enabled[g] || (S.project.enabled[g] = {});
-    const shown = items.filter(k => matches(tbl[k].name+' '+k));
+    const shown = items.filter(k => matches(tbl[k].name+' '+k+' '+J.detailSearchAlt(k)));
     const onN = items.filter(k => en[k] !== false).length;
     total += items.length; onAll += onN;
     if (q && !shown.length) return;
@@ -3582,7 +3621,7 @@ function syncExportSettingsVisibility() {
   for(const id of ['outAspect','outRes','outVideoSize'])$(id).closest('label').hidden=short;
   for(const id of ['outVideoWidth','outVideoHeight'])$(id).closest('label').hidden=short||$('outVideoSize').value!=='custom';
   $('outQuality').closest('label').hidden=!mp4;
-  $('outAudio').closest('label').hidden=!mp4;
+  $('outAudio').closest('label').hidden=!inDialog||!mp4;
   $('outBitrate').closest('label').hidden=!mp4||S.project.quality!=='custom';
   $('outQP').closest('label').hidden=$('outQPNote').hidden=!mp4||S.project.quality!=='qp';
   $('outKey').closest('label').hidden=transparent||short;
@@ -3628,16 +3667,15 @@ let codecNoteVersion=0;
 async function codecNote() {
   const version=++codecNoteVersion,isQP=S.project.quality==='qp';
   const project=activeExportProject(),[w, h] = J.outputSize(project);
-  let bitrate;try{if(isQP)J.videoQuantizer(project);else bitrate=J.videoBitrate(project);}catch(err){$('codecNote').textContent=err.message;$('btnMP4').disabled=true;$('btnShort').disabled=true;$('eMP4').disabled=true;return;}
+  let bitrate;try{if(isQP)J.videoQuantizer(project);else bitrate=J.videoBitrate(project);}catch(err){$('codecNote').textContent=err.message;$('btnMP4').disabled=true;$('btnShort').disabled=true;return;}
   const vc = await J.pickVideoCodec(w, h, S.project.fps, bitrate,{bitrateMode:isQP?'quantizer':'variable'});
   if(version!==codecNoteVersion||S.exporting)return;
   $('codecNote').textContent = vc ? `このブラウザでは ${vc.label} で書き出します（${w}×${h} / ${S.project.fps}fps）。書き出し中はタブを開いたままにしてください。` : 'このブラウザは動画エンコード（WebCodecs）に対応していません。Chrome / Edge の最新版で開くか、連番PNGを使ってください。';
-  $('btnMP4').disabled = !vc; $('eMP4').disabled = !vc;
+  $('btnMP4').disabled = !vc;
   $('btnShort').disabled=!vc||shortExportActive()&&!shortRangeValid();
   if(!vc&&isQP)$('codecNote').textContent=J.mediaLabel('このブラウザは画質優先（QP指定）に対応していません。別の画質設定または連番PNGを使用してください。','This browser does not support QP encoding. Choose another quality setting or a PNG sequence.');
-  if (!vc) $('eMP4').title = 'このブラウザは MP4 書き出しに対応していません（Chrome / Edge 推奨）';
 }
-const EXP_BTNS = ['btnMP4', 'btnShort', 'btnPNG', 'btnPNGA', 'eMP4'];
+const EXP_BTNS = ['btnMP4', 'btnShort', 'btnPNG', 'btnPNGA'];
 function openExportDialog(kind) {
   if (S.exporting) return;
   pause();
@@ -3708,7 +3746,7 @@ async function runExport(kind) {
   pause();
   if(kind==='short')stopShortPreview();
   const ac = new AbortController(); S.exporting = ac;
-  const settingsInputs = [...$('exportSettings').querySelectorAll('input,select'),...$('shortExportOptions').querySelectorAll('input,select,button'),$('exportFilename')].map(el=>[el,el.disabled]);
+  const settingsInputs = [...$('exportSettings').querySelectorAll('input,select'),...$('shortExportOptions').querySelectorAll('input,select,button'),$('outAudio'),$('exportFilename')].map(el=>[el,el.disabled]);
   settingsInputs.forEach(([el])=>{el.disabled=true;}); $('btnCloseExport').disabled = true;
   const boxes = [...document.querySelectorAll('.exp-box')];
   const setText = m => boxes.forEach(b => { b.querySelector('.exp-text').textContent = m; });
@@ -4046,9 +4084,10 @@ function bind() {
   const menus = [...document.querySelectorAll('.header-menu')];
   menus.forEach(menu => {
     menu.addEventListener('toggle', () => { if (menu.open) menus.forEach(other=>{if(other!==menu)other.open=false;}); });
-    menu.addEventListener('click', e => { if (e.target.closest('button')) menu.open=false; });
+    menu.addEventListener('click', e => { if (e.target.closest('button,a')) menu.open=false; });
   });
   document.addEventListener('click', e => menus.forEach(menu=>{if(!menu.contains(e.target))menu.open=false;}));
+  document.addEventListener('keydown', e => {if(e.key==='Escape'&&!document.querySelector('dialog[open]')){const menu=menus.find(m=>m.open);if(menu){menu.open=false;menu.querySelector('summary').focus();}}});
   document.addEventListener('keydown', e => {if(e.key==='Escape')menus.forEach(menu=>{menu.open=false;});});
   ['fileProject','fileSettings'].forEach(id => J.configurePortableFileInput($(id)));
   $('fileProject').closest('label').addEventListener('keydown', e => {if(e.key==='Enter'||e.key===' '){e.preventDefault();$('fileProject').click();}});
@@ -4396,15 +4435,15 @@ function bind() {
   screenshot.addEventListener('click',async()=>{
     screenshot.disabled=true;
     try{
-      const filename=J.exportFilename(`${baseName()}_preview_${S.t.toFixed(3).replace('.','-')}`,'.png');
+      const time=S.t,filename=J.exportFilename(`${baseName()}_preview_${time.toFixed(3).replace('.','-')}`,'.png');
       const [w,h]=J.outputSize(S.project),canvas=document.createElement('canvas');
       canvas.width=w;canvas.height=h;
       const previousRes=J.glyphs.maxRes;
       try{
         J.glyphs.maxRes=h>=1000?768:512;
-        // Render immediately from the current video frames and preview edits,
-        // without changing playback or enlarging the low-resolution preview.
-        drawPreviewFrame(canvas.getContext('2d'),{renderer:new J.Renderer()});
+        // Prepare the animation at the captured project time, then render at the output size.
+        await J.prepareAPNGFrames(S.plan,time);
+        drawPreviewFrame(canvas.getContext('2d'),{renderer:new J.Renderer(),time});
       }finally{J.glyphs.maxRes=previousRes;}
       const blob=await new Promise((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error(J.mediaLabel('PNGを作成できませんでした','Could not create PNG'))),'image/png'));
       await J.saveFile(filename,blob);
@@ -4680,7 +4719,6 @@ function bind() {
   $('btnPNG').addEventListener('click', () => runExport('png'));
   $('btnPNGA').addEventListener('click', () => runExport('pnga'));
   document.querySelectorAll('.exp-cancel').forEach(b => b.addEventListener('click', () => { if (S.exporting) S.exporting.abort(); }));
-  $('eMP4').addEventListener('click', () => runExport('mp4'));
   // かんたんモード
   $('modeEasy').addEventListener('click', () => toggleSettingsDrawer('easy'));
   $('modePro').addEventListener('click', () => toggleSettingsDrawer('pro'));
@@ -4691,16 +4729,15 @@ function bind() {
   window.addEventListener('resize',positionSettingsDrawer);
   if(window.ResizeObserver)new ResizeObserver(positionSettingsDrawer).observe(document.querySelector('.bar'));
   $('btnOmakase').addEventListener('click', omakase);
-  $('btnOmakaseBig').addEventListener('click', omakase);
-  ['btnPrev', 'btnPrev2'].forEach(id => $(id).addEventListener('click', () => histGo(-1)));
-  ['btnNext', 'btnNext2'].forEach(id => $(id).addEventListener('click', () => histGo(1)));
   $('eStyle').addEventListener('click', () => rerollPart('style'));
   $('eMood').addEventListener('click', () => rerollPart('mood'));
   $('eCut').addEventListener('click', () => rerollPart('cut'));
   $('ePalette').addEventListener('click', () => { randomPalette(); restartPreview(); });
   // 利用について（出力物の権利・ライセンス）
   const dlg = $('termsDlg');
-  const openTerms = () => { if (dlg.showModal) { if (!dlg.open) dlg.showModal(); } else dlg.setAttribute('open', ''); };
+  let termsOpener=null;
+  const openTerms = e => { termsOpener=e.currentTarget; if (dlg.showModal) { if (!dlg.open) dlg.showModal(); } else dlg.setAttribute('open', ''); };
+  dlg.addEventListener('close',()=>{const target=termsOpener?.closest('#helpMenu')?$('helpMenu').querySelector('summary'):termsOpener;target?.focus();});
   document.querySelectorAll('.terms-open').forEach(b => b.addEventListener('click', openTerms));
   $('btnNew').addEventListener('click', () => { if (!S.exporting && !S.projectBusy) $('newProjectDlg').showModal(); });
   $('btnCreateProject').addEventListener('click', () => {

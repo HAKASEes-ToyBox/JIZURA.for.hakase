@@ -1,7 +1,18 @@
 /* Media techniques: seeded recipes, transparent masks and canvas-local motion. */
 (() => {
 'use strict';
-J.mediaLabel = (ja, en) => typeof document !== 'undefined' && document.documentElement?.lang === 'en' ? en : ja;
+// UI language comes from <html lang>: ja shows the Japanese copy, en the English copy, and the zh/ko editions
+// look the English copy up in the translation table their build puts in globalThis.JIZURA_I18N (English as fallback).
+J.mediaLabel = (ja, en) => {
+  const lang = typeof document !== 'undefined' ? document.documentElement?.lang : '';
+  if (lang === 'en') return en;
+  const table = lang && lang !== 'ja' && globalThis.JIZURA_I18N?.t;
+  if (!table) return ja;
+  if (table[en] != null) return table[en];
+  // numbered copy built at run time ("Remove 2", "Font 1", "C factor"): look up "Remove {0}" and put the numbers back
+  const values = [], pattern = String(en).replace(/\b(\d+|[A-Z])\b/g, m => `{${values.push(m) - 1}}`);
+  return values.length && table[pattern] != null ? table[pattern].replace(/\{(\d+)\}/g, (_, i) => values[i]) : en;
+};
 const label = J.mediaLabel;
 J.MEDIA_TECH = {};
 const add = (key, ja, en, group, enter, hold, exit, treat = 'none', trans = 'none') => {
@@ -101,10 +112,16 @@ J.mediaTechnique = (project, ov, rng, layer = 'media') => {
 };
 J.mediaTechniqueName = cut => cut.technique === 'legacy' ? label('従来の設定', 'Legacy settings') : J.MEDIA_TECH[cut.technique]?.name || label('演出無し', 'No effects');
 
+// A shallow copy of a planned cut that keeps its hidden decoration stage (see 08g_media_decor).
+J.copyMediaCut = (cut, changes) => {
+  const copy = {...cut, ...changes};
+  if (cut.decorStage) Object.defineProperty(copy, 'decorStage', { value: cut.decorStage, configurable: true, writable: true });
+  return copy;
+};
 J.paintMediaEffect = (ctx, source, fit, cut, p, fade, out) => {
   const customCut=cut;cut=J.resolveCustomMediaCut?.(cut)||cut;
   // Also synchronize old projects and manually selected legacy hold names.
-  if (J.mediaBpmHoldAliases?.[cut.hold]) cut = {...cut, hold:J.mediaBpmHoldAliases[cut.hold]};
+  if (J.mediaBpmHoldAliases?.[cut.hold]) cut = J.copyMediaCut(cut, {hold:J.mediaBpmHoldAliases[cut.hold]});
   const settings = cut.effectSettings || {}, amount = settings.motion ?? 1, treatment = settings.treatment ?? 1;
   const w = fit[0], h = fit[1], tau = Math.PI * 2, t = p * tau;
   let x = 0, y = 0, rotation = 0, scale = 1, sx = 1, sy = 1, alpha = 1, blur = 0, skew = 0;

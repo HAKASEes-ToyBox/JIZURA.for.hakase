@@ -1,4 +1,5 @@
 """English copy for the browser edition. The Japanese source stays authoritative."""
+import re
 
 BODY = {
     'href="THIRD_PARTY_NOTICES.md"': 'href="../THIRD_PARTY_NOTICES.md"',
@@ -53,7 +54,9 @@ BODY = {
     '素材入りプロジェクト（.jizuraichi）を開く': 'Open a portable project (.jizuraichi)',
     '画像・動画・音声を含むプロジェクトを保存': 'Save project with images, videos and audio',
     '新規プロジェクト': 'New project', '新規': 'New', '<button value="cancel">キャンセル</button>': '<button value="cancel">Cancel</button>',
-    '現在の編集内容を残す場合は、先に保存してください。': 'Save first if you want to keep your current work.',
+    '自動配置': 'Auto layout', '回転': 'Rotate', '削除': 'Delete', '出力': 'Export',
+    'id="areaCancel" class="ghost">キャンセル<': 'id="areaCancel" class="ghost">Cancel<',
+    '現在の内容を残す場合は、先に保存してください！': 'Save first if you want to keep your current work!',
     '<button id="btnCreateProject" type="button">作成</button>': '<button id="btnCreateProject" type="button">Create</button>',
 
     '歌詞の言語': 'Lyrics language', '<option value="auto">自動判定</option>': '<option value="auto">Auto-detect</option>',
@@ -70,7 +73,7 @@ BODY = {
     'プロジェクトを .json で保存': 'Save project as .json',
     'After Effects パネル用の構成データを書き出す': 'Export project data for the After Effects panel',
     '出力物の権利とライセンス': 'Rights and licenses for your exports',
-    '歌詞とタイミング': 'Lyrics and timing', 'スタイルと書き出し': 'Style and export',
+    '歌詞とタイミング': 'Lyrics and timing', 'スタイルと動画設定': 'Style and video settings',
     '歌詞（1行 = 1フレーズ）': 'Lyrics (one phrase per line)',
     '1行が1フレーズ。空行は少し間を空けます': 'One phrase per line. A blank line adds a short pause.',
     '夜明けの色を/覚えてる': 'I remember/the dawn',
@@ -147,7 +150,7 @@ BODY = {
     '前の案': 'Previous', '次の案': 'Next', 'シャッフル': 'Shuffle', 'おまかせで作る': 'Create a variation',
     'おまかせ': 'Randomize', 'いまの案': 'Current variation', 'ここだけ変える': 'Change one thing',
     'スタイル': 'Style', '配色': 'Palette', '雰囲気': 'Mood', '構成': 'Arrangement',
-    '書き出し': 'Export', '縦': 'portrait', '背景': 'Background',
+    '動画設定': 'Video settings', '書き出し': 'Export', '縦': 'portrait', '背景': 'Background',
     '追加': 'New', '和': 'JP', '演出': 'Effects', '手法': 'Techniques',
     'コマ打ち': 'Frame stepping', 'フラッシュ': 'Flash', 'シード': 'Seed', '新しいシード': 'New seed',
     '標準': 'Standard', '最高': 'Maximum', '高': 'High', '中止': 'Cancel',
@@ -216,6 +219,8 @@ EXPORT = {
 }
 
 AE_UI = {
+    "'追加分2の演出も使う'": "'Include new effects 2'",
+    "'v0.12 で追加した部品。文字PV系・キネティック・ホラー・和風の新しい部品は、それぞれのチェックもオンのときに使います'": "'Parts added in v0.12. The new typographic, kinetic, horror and Japanese-motif parts are used only when their own checkbox is on as well'",
     "'文字PV系の部品を使う'": "'Use typographic parts'", "'キネティックの部品を使う'": "'Use kinetic parts'", "'ホラーの演出も使う'": "'Include horror effects'",
     "'線・数字・字組みだけで見せる、文字PVらしい部品（約50）'": "'About 50 parts that work with lines, numbers and type alone'",
     "'語ごとに動く・跳ねる・積み上がる、動き重視の部品（約50）'": "'About 50 motion-first parts: words move, bounce and stack one by one'",
@@ -386,11 +391,22 @@ def localize_ae(source):
             .replace('preferredSize.width = 70', 'preferredSize.width = 95'))
 
 
-def replace_copy(source, glossary):
+def replace_copy(source, glossary, slots=None):
     # Longest first protects complete phrases from shorter label replacements.
+    # With slots (zh / ko builds) each phrase is first swapped for a private-use marker and filled in by fill_slots:
+    # Chinese copy shares kanji with the Japanese keys, so translated text must never be scanned again
+    # (otherwise 曲名 -> 歌曲名 turns the already translated 歌曲名（…） into 歌歌曲名（…）).
     for japanese, english in sorted(glossary.items(), key=lambda pair: -len(pair[0])):
-        source = source.replace(japanese, english)
+        if slots is None:
+            source = source.replace(japanese, english)
+        elif japanese in source:
+            slots.append(english)
+            source = source.replace(japanese, chr(0xF0000 + len(slots) - 1))
     return source
+
+
+def fill_slots(source, slots):
+    return re.sub('[\U000F0000-\U000FFFFD]', lambda m: slots[ord(m.group(0)) - 0xF0000], source) if slots else source
 
 
 # Fork UI text is translated before the original glossary so short common
@@ -588,17 +604,28 @@ FORK_MEDIA = dict(FORK_UI, **{
 })
 
 
-def localize_body(source):
+def localize_body(source, table=None, manual='../manual/?lang=en'):
+    """English body copy; with a translation table (English -> zh/ko) the English copy is translated once more."""
+    t = (lambda text: text) if table is None else (lambda text: table.get(text, text))
+    slots = None if table is None else []
+    source = source.replace('href="manual/"', 'href="' + manual + '"')
+    source = replace_copy(source, {'マニュアル（別タブで開く）': t('Manual (opens in a new tab)'), 'このサイトについて': t('About this site')}, slots)
+    source = replace_copy(source, {'使い方': t('Help')}, slots)
+    source = replace_copy(source, {'マニュアル': t('Manual')}, slots)
     # One longest-first pass over both glossaries (fork labels win on duplicates): short words from either
     # (歌詞, 前景, 追加 …) can never split a longer label or sentence from the other.
-    return replace_copy(source, {**BODY, **FORK_BODY}).replace('You own the<strong>', 'You own the <strong>')
+    source = replace_copy(source, {japanese: t(english) for japanese, english in {**BODY, **FORK_BODY}.items()}, slots)
+    return fill_slots(source, slots).replace('You own the<strong>', 'You own the <strong>')
 
 
-def localize_js(source, filename):
+def localize_js(source, filename, table=None):
+    t = (lambda text: text) if table is None else (lambda text: table.get(text, text))
+    tr = lambda glossary: {japanese: t(english) for japanese, english in glossary.items()}
+    slots = None if table is None else []
     if filename.endswith('12_ui.js'):
-        return replace_copy(replace_copy(source, FORK_UI), UI)
-    if filename.endswith('08d_media.js'):
-        return replace_copy(source, FORK_MEDIA)
-    if filename.endswith('11_export.js'):
-        return replace_copy(source, EXPORT)
-    return source
+        source = replace_copy(replace_copy(source, tr(FORK_UI), slots), tr(UI), slots)
+    elif filename.endswith('08d_media.js'):
+        source = replace_copy(source, tr(FORK_MEDIA), slots)
+    elif filename.endswith('11_export.js'):
+        source = replace_copy(source, tr(EXPORT), slots)
+    return fill_slots(source, slots)
